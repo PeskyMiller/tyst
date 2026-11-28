@@ -16,6 +16,7 @@ let dl = null, dlState = "pending";
 
 /* ---------- tabs and toggles ---------- */
 function setTab(t) {
+  if (S.tab !== t) window.scrollTo(0, 0);
   S.tab = t;
   for (const b of document.querySelectorAll("[data-tab]")) b.setAttribute("aria-selected", b.dataset.tab === t);
   for (const p of document.querySelectorAll("[data-panel]")) p.hidden = p.dataset.panel !== t;
@@ -273,7 +274,7 @@ function renderKeys() {
     const sec = h("code", { class: "secret" + (k.shown ? "" : " masked") }, k.shown ? k.id : k.id.slice(0, k.pq ? 18 : 15) + "••••••••••••••••");
     const show = h("button", { class: "btn ghost", type: "button", "aria-pressed": String(k.shown) }, k.shown ? "Hide" : "Show");
     show.addEventListener("click", () => { k.shown = !k.shown; renderKeys(); });
-    const use = h("button", { class: "btn ghost", type: "button" }, "Use in this page");
+    const use = h("button", { class: "btn ghost", type: "button" }, c.NATIVE ? "Use in Tyst" : "Use in this page");
     use.addEventListener("click", () => {
       const r = $("#recips"); if (!r.value.includes(k.pub)) r.value = (r.value.trim() ? r.value.trim() + "\n" : "") + k.pub;
       const i = $("#ids"); if (!i.value.includes(k.id)) i.value = (i.value.trim() ? i.value.trim() + "\n" : "") + k.id;
@@ -294,6 +295,11 @@ function renderKeys() {
 
 /* scroll a fresh result into view on phones, where it sits below the form */
 function reveal(sel) { if (matchMedia("(max-width: 860px)").matches) { const el = $(sel); if (el) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); } }
+
+/* hide the bottom tab bar while the keyboard is up (a text field has focus) */
+const isField = el => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && el.type !== "file"));
+document.addEventListener("focusin", e => { if (isField(e.target)) document.body.classList.add("typing"); });
+document.addEventListener("focusout", () => setTimeout(() => { if (!isField(document.activeElement)) document.body.classList.remove("typing"); }, 0));
 
 /* ---------- boot ---------- */
 showWhen(); renderEncOut(); renderDecOut(); renderKeys(); checkEnc();
