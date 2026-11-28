@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tyst</title>
+<style>
+/*FONTS*/
+/* VOICE terminal tool, terse and exact, phosphor on black
+   IDEA a green-screen terminal session: prompts, bracketed tabs, matrix rain behind the header
+   PICTURE the working tool, with live code rain falling down the right of the header
+   COLOUR near-black #030806, phosphor #39ff6a, dim green #5fcf7a, red #ff5f56 for secrets
+   TYPE VT323 for the title, JetBrains Mono for everything else
+   LAYOUT laptop: rain header with title and tabs, two columns input | output; phone: stacked */
+:root{color-scheme:dark;--bg:#030806;--panel:#07130b;--panel2:#0a1c10;--ink:#c8ffd6;--hi:#39ff6a;--mute:#6fd88a;--line:#2f9a4c;--hair:#123d1f;--on:#021006;--red:#ff5f56;--warn:#ffd25f;--glow:0 0 8px rgba(57,255,106,.45)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.6 "JetBrains Mono",ui-monospace,Menlo,monospace;overflow-x:clip}
+::selection{background:var(--hi);color:var(--on)}
+code,pre,.mono,input,textarea,button{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace}
+.band{position:relative;overflow:hidden;background:#010402;border-bottom:1px solid var(--line);padding:clamp(24px,3.5vw,44px) max(5vw,16px) 0}
+#rain{position:absolute;inset:0;width:100%;height:100%;-webkit-mask-image:linear-gradient(90deg,transparent 0,transparent 56%,#000 88%);mask-image:linear-gradient(90deg,transparent 0,transparent 56%,#000 88%);opacity:.85}
+.band::after{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.22) 0 1px,transparent 1px 3px)}
+.band .wrap{position:relative;z-index:1}
+.wrap{max-width:1240px;margin:0 auto}
+.prompt{color:var(--mute);margin:0 0 6px;font-size:14px}
+.ver{color:var(--hi)}
+.log{margin-top:28px;border-top:1px solid var(--hair);padding-top:18px;color:var(--mute);font-size:14px}
+.log summary{cursor:pointer;color:var(--hi);font-weight:600;min-height:44px;display:flex;align-items:center}
+.log summary:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
+.log ul{margin:6px 0 0;padding-left:1.2em}.log li{margin:4px 0}.log b{color:var(--ink);font-weight:600}
+h1{display:inline-block;background:#010402;box-shadow:0 0 24px 18px #010402;font:400 clamp(44px,5.4vw,64px)/.95 VT323,"JetBrains Mono",monospace;color:var(--hi);text-shadow:var(--glow);margin:0 0 12px;letter-spacing:.01em}
+h1 .cur{display:inline-block;width:.5em;height:.8em;background:var(--hi);margin-left:.08em;vertical-align:-.04em;box-shadow:var(--glow)}
+.sub{color:var(--ink);margin:0 0 26px;max-width:60ch}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tabs button{font-weight:500;font-size:15px;color:var(--mute);background:rgba(1,4,2,.85);border:1px solid var(--line);border-bottom:0;border-radius:4px 4px 0 0;padding:12px 18px;min-height:46px;cursor:pointer}
+.tabs button::before{content:"[ "}.tabs button::after{content:" ]"}
+.tabs button:hover{color:var(--hi)}
+.tabs button[aria-selected=true]{background:var(--bg);color:var(--hi);border-color:var(--hi);text-shadow:var(--glow);position:relative;top:1px}
+button:focus-visible,input:focus-visible,textarea:focus-visible,.zone:focus-within,pre:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
+main{padding:28px max(5vw,16px) 48px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,3vw,40px);align-items:start}
+.col h2{font-size:17px;line-height:1.3;margin:0 0 14px;font-weight:600;color:var(--hi)}
+.col h2::before{content:"// ";color:var(--mute)}
+.step{margin:0 0 20px}
+.step>label,.lbl{display:block;font-weight:600;margin:0 0 8px;color:var(--hi)}
+.step>label::before,.step>.lbl::before{content:"> ";color:var(--mute)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:4px;overflow:hidden;margin:0 0 12px}
+.seg button{font-size:15px;background:var(--bg);color:var(--mute);border:0;padding:10px 16px;min-height:44px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button:hover{color:var(--hi)}
+.seg button[aria-pressed=true]{background:var(--hi);color:var(--on);font-weight:700}
+.zone{position:relative;display:grid;place-items:center;text-align:center;gap:4px;border:1px dashed var(--line);border-radius:4px;padding:28px 16px;background:var(--panel);cursor:pointer;min-height:150px}
+.zone:hover,.zone.over{border-color:var(--hi);border-style:solid;background:var(--panel2)}
+.zone strong{font-size:17px;color:var(--hi)}
+.zone span{color:var(--mute)}
+.zone input{position:absolute;width:1px;height:1px;opacity:0}
+ul.files{list-style:none;margin:10px 0 0;padding:0;border:1px solid var(--hair);border-radius:4px}
+ul.files li{display:flex;align-items:center;gap:10px;padding:4px 4px 4px 12px}
+ul.files li::before{content:"+";color:var(--hi)}
+ul.files li+li{border-top:1px solid var(--hair)}
+.fn{flex:1;overflow-wrap:anywhere}
+.sz{color:var(--mute);white-space:nowrap;font-variant-numeric:tabular-nums}
+.x{font-size:20px;line-height:1;width:44px;height:44px;border:0;background:transparent;color:var(--mute);cursor:pointer;border-radius:4px}
+.x:hover{color:var(--red)}
+input[type=text],input[type=password],textarea{font-size:16px;line-height:1.45;width:100%;color:var(--hi);caret-color:var(--hi);background:#010402;border:1px solid var(--line);border-radius:4px;padding:11px 12px}
+input::placeholder,textarea::placeholder{color:#4fae68}
+textarea{min-height:120px;resize:vertical}
+.row{display:flex;gap:8px;align-items:stretch;flex-wrap:wrap}
+.row input{flex:1 1 220px}
+.pair{display:grid;gap:8px}
+.btn{font-weight:600;font-size:15px;line-height:1;min-height:44px;padding:12px 16px;border-radius:4px;cursor:pointer;border:1px solid var(--line);background:var(--bg);color:var(--hi)}
+.btn:hover{border-color:var(--hi);background:var(--panel2)}
+.btn.go{background:var(--hi);color:var(--on);border-color:var(--hi);font-size:16px;font-weight:700;padding:14px 26px;min-height:52px;box-shadow:var(--glow);text-transform:lowercase}
+.btn.go::before{content:"$ "}
+.btn.go:hover{background:#7dff9c}
+.btn:disabled{opacity:.65;cursor:progress}
+.note{color:var(--mute);font-size:14px;margin:6px 0 0}
+.hint{min-height:1.4em;font-size:14px;margin:8px 0 0}
+.hint.warn{color:var(--warn)}.hint.bad,.err{color:var(--red)}
+.hint.warn::before{content:"warn: "}.hint.bad::before{content:"error: "}
+.err{font-weight:600;margin:10px 0 0;min-height:1.4em}
+.err:not(:empty)::before{content:"error: "}
+.cli{margin:14px 0 0;font-size:13px;color:var(--mute)}
+.cli code{display:block;margin-top:4px;padding:8px 10px;border-radius:4px;background:var(--panel);border:1px solid var(--hair);color:var(--hi);overflow-wrap:anywhere}
+.cli code::before{content:"$ ";color:var(--mute)}
+.out{display:grid;gap:14px}
+.tools{display:flex;justify-content:flex-end;align-items:center;gap:12px;flex-wrap:wrap}.tools .note{margin:0;flex:1 1 200px}
+.empty{border:1px dashed var(--hair);border-radius:4px;padding:26px 18px;color:var(--mute);margin:0;background:var(--panel)}
+.empty::before{content:"_ waiting for input. ";color:var(--hi)}
+.res{border:1px solid var(--line);border-radius:4px;padding:14px;background:var(--panel)}
+.rh{display:flex;align-items:center;gap:10px}
+.rh strong{color:var(--hi)}
+.lock,.open{width:10px;height:10px;flex:none;background:var(--red);box-shadow:0 0 6px var(--red)}
+.open{background:var(--hi);box-shadow:var(--glow);border-radius:50%}
+.meta{color:var(--mute);font-size:14px;margin:6px 0}
+pre{overflow:auto;max-height:240px;margin:10px 0;padding:12px;border-radius:4px;background:#010402;border:1px solid var(--hair);color:var(--hi);font-size:12.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+pre.armor{white-space:pre;overflow-wrap:normal}
+.acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.st{color:var(--mute);font-size:14px}
+.key code{display:block;font-size:13px;padding:10px 12px;border-radius:4px;background:#010402;border:1px solid var(--hair);color:var(--hi);overflow-wrap:anywhere}
+.key code.long{max-height:120px;overflow:auto}
+.key .lbl{margin-top:14px;font-size:14px}
+.key .lbl.sec{color:var(--red)}
+.key code.secret{border-color:var(--red);color:var(--red)}
+.key code.masked{color:#e0807b}
+.keyintro p{margin:0 0 12px;max-width:60ch}
+.keybtns{display:flex;gap:10px;flex-wrap:wrap;margin:4px 0 8px}
+.facts{border-top:1px solid var(--hair);margin-top:40px;padding-top:24px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px}
+.facts h3{font-size:15px;margin:0 0 6px;color:var(--hi)}
+.facts h3::before{content:"# ";color:var(--mute)}
+.facts p{margin:0;color:var(--mute);font-size:14px}
+.facts code{font-size:13px;overflow-wrap:anywhere;color:var(--hi)}
+[hidden]{display:none!important}
+.touch{display:none}
+@media(hover:none) and (pointer:coarse){.mouse{display:none}.touch{display:inline}.zone strong.touch{display:block}}
+@media(max-width:600px){.row input{flex:1 1 100%}.row .btn{flex:1}.band{padding-top:18px}.prompt{font-size:13px}h1{font-size:44px;margin-bottom:8px}.sub{font-size:14px;margin-bottom:16px}main{padding-top:20px}.zone{min-height:110px;padding:20px 12px}.col h2{margin-top:6px}.facts{margin-top:28px}}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}.facts{grid-template-columns:minmax(0,1fr)}#rain{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 60%);mask-image:linear-gradient(90deg,transparent 0,#000 60%);opacity:.45}}
+@media(max-width:600px){.tabs button{padding:12px 8px;flex:1;font-size:14px}.btn.go{width:100%}}
+@media(prefers-reduced-motion:no-preference){h1 .cur{animation:blink 1.1s steps(1) infinite}@keyframes blink{50%{opacity:0}}.res{animation:in .2s ease-out}@keyframes in{from{opacity:0}}}
+</style>
+</head>
+<body>
+<header class="band">
+  <canvas id="rain" aria-hidden="true"></canvas>
+  <div class="wrap">
+    <p class="prompt">~$ tyst --version<br><span class="ver" id="appver">Tyst</span></p>
+    <h1>tyst<span class="cur" aria-hidden="true"></span></h1>
+    <p class="sub">Quiet file encryption with the age format. Everything happens on this phone: Tyst has no internet permission, and nothing is kept after you close it.</p>
+    <nav class="tabs" role="tablist" aria-label="Mode">
+      <button type="button" role="tab" data-tab="enc" aria-selected="true">Encrypt</button>
+      <button type="button" role="tab" data-tab="dec" aria-selected="false">Decrypt</button>
+      <button type="button" role="tab" data-tab="keys" aria-selected="false">Keys</button>
+    </nav>
+  </div>
+</header>
+<main>
+<div class="wrap">
+
+<section data-panel="enc" class="grid">
+  <div class="col">
+    <div class="step">
+      <span class="lbl">What to encrypt</span>
+      <div class="seg" data-seg="encSrc"><button type="button" data-v="file" aria-pressed="true">Files</button><button type="button" data-v="text" aria-pressed="false">Text</button></div>
+      <div id="encFileBox">
+        <label class="zone" id="encZone"><strong class="mouse">Drop files here</strong><strong class="touch">Tap to choose files</strong><span><span class="mouse">or click to choose. </span>Each file is encrypted separately.</span><input type="file" id="encInput" multiple></label>
+        <ul class="files" id="encList" hidden></ul>
+      </div>
+      <div id="encTextBox" hidden>
+        <textarea id="encText" aria-label="Text to encrypt" placeholder="Type or paste text to encrypt"></textarea>
+      </div>
+    </div>
+    <div class="step">
+      <span class="lbl">Lock it with</span>
+      <div class="seg" data-seg="encMethod"><button type="button" data-v="pass" aria-pressed="true">A passphrase</button><button type="button" data-v="keys" aria-pressed="false">Public keys</button></div>
+      <div id="encPassBox" class="pair">
+        <div class="row"><input type="password" id="pass1" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="new-password" aria-label="Passphrase" placeholder="Passphrase"><button type="button" class="btn" id="suggest">Suggest</button><button type="button" class="btn" id="copyPass">Copy</button><button type="button" class="btn" data-reveal="pass1,pass2" aria-pressed="false">Show</button></div>
+        <input type="password" id="pass2" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="new-password" aria-label="Repeat passphrase" placeholder="Repeat passphrase">
+        <p class="note">There's no way to recover a forgotten passphrase. Copy it into your password manager first, then copy something else so it doesn't linger in the clipboard.</p>
+      </div>
+      <div id="encKeyBox" hidden>
+        <textarea id="recips" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Public keys" placeholder="age1… one public key per line"></textarea>
+        <p class="note">Anyone holding a matching secret key can decrypt. Post-quantum keys start with age1pq1 and can't be mixed with classic ones. SSH keys aren't supported here.</p>
+      </div>
+      <p class="hint" id="encHint" role="status"></p>
+    </div>
+    <button type="button" class="btn go" id="encGo">Encrypt</button>
+    <p class="err" id="encErr" role="alert"></p>
+    <p class="cli">Same as this age command:<code id="encCli"></code></p>
+  </div>
+  <div class="col">
+    <h2>encrypted</h2>
+    <div class="out" id="encOut" aria-live="polite"></div>
+  </div>
+</section>
+
+<section data-panel="dec" class="grid" hidden>
+  <div class="col">
+    <div class="step">
+      <span class="lbl">What to decrypt</span>
+      <div class="seg" data-seg="decSrc"><button type="button" data-v="file" aria-pressed="true">Files</button><button type="button" data-v="text" aria-pressed="false">Pasted text</button></div>
+      <div id="decFileBox">
+        <label class="zone" id="decZone"><strong class="mouse">Drop .age files here</strong><strong class="touch">Tap to choose .age files</strong><span><span class="mouse">or click to choose. </span>Binary and armored (.age.txt) both work.</span><input type="file" id="decInput" multiple></label>
+        <ul class="files" id="decList" hidden></ul>
+      </div>
+      <div id="decTextBox" hidden>
+        <textarea id="decText" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Encrypted text" placeholder="-----BEGIN AGE ENCRYPTED FILE-----"></textarea>
+      </div>
+    </div>
+    <div class="step">
+      <label for="dpass">Passphrase</label>
+      <div class="row"><input type="password" id="dpass" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="If it was locked with a passphrase"><button type="button" class="btn" data-reveal="dpass" aria-pressed="false">Show</button></div>
+    </div>
+    <div class="step">
+      <label for="ids">Or secret keys</label>
+      <textarea id="ids" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="AGE-SECRET-KEY-1… one per line, or paste a whole key file"></textarea>
+    </div>
+    <button type="button" class="btn go" id="decGo">Decrypt</button>
+    <p class="err" id="decErr" role="alert"></p>
+    <p class="cli">Same as this age command:<code id="decCli"></code></p>
+  </div>
+  <div class="col">
+    <h2>decrypted</h2>
+    <div class="out" id="decOut" aria-live="polite"></div>
+  </div>
+</section>
+
+<section data-panel="keys" class="grid" hidden>
+  <div class="col keyintro">
+    <h2>make a key pair</h2>
+    <p>A key pair lets people encrypt files to you without sharing a passphrase. Give out the public key. Keep the secret key private, because it opens everything locked to you.</p>
+    <p>Post-quantum keys also resist future quantum computers. They are much longer and need age 1.3 or newer on the command line.</p>
+    <div class="keybtns"><button type="button" class="btn go" id="kClassic">New classic key</button><button type="button" class="btn go" id="kPq">New post-quantum key</button></div>
+    <p class="note">Saving gives you a key file in the same format as age-keygen, so <span class="mono">age -d -i age-key.txt</span> works with it. Keep it somewhere safe, like your password manager.</p>
+  </div>
+  <div class="col">
+    <h2>your keys</h2>
+    <div class="out" id="keyOut" aria-live="polite"></div>
+  </div>
+</section>
+
+<section class="facts">
+  <div><h3>Stays on your phone</h3><p>Tyst has no internet permission, so Android itself stops it from going online. Encryption uses the official age library for JavaScript (age-encryption <span id="ver"></span>), built into the app.</p></div>
+  <div><h3>Works with the age command</h3><p>Files made here open with <code>age -d</code>, and files from age open here. Post-quantum keys need age 1.3 or newer.</p></div>
+  <div><h3>Open source</h3><p>Tyst is free software under the GPL-3.0. Read the code, report problems or suggest changes at <code>github.com/PeskyMiller/tyst</code>. Not affiliated with the age project.</p></div>
+</section>
+
+
+</div>
+</main>
+<script>{
+const cv=document.getElementById("rain"),cx=cv.getContext("2d");
+const G="アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン0123456789age1ZXQ$#%&*+=<>";
+const fs=16;let W=0,H=0,cols=[],last=0,onscreen=true;const narrow=matchMedia("(max-width: 600px)");
+const still=matchMedia("(prefers-reduced-motion: reduce)");
+function size(){const r=cv.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,narrow.matches?1.5:2);W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;cx.setTransform(d,0,0,d,0,0);cols=Array.from({length:Math.ceil(W/fs)},()=>Math.random()*-H/fs);cx.fillStyle="#010402";cx.fillRect(0,0,W,H);if(still.matches)for(let i=0;i<40;i++)step()}
+function step(){cx.fillStyle="rgba(1,4,2,.12)";cx.fillRect(0,0,W,H);cx.font=fs+"px VT323, monospace";
+for(let i=0;i<cols.length;i++){const y=cols[i]*fs;const ch=G[Math.random()*G.length|0];
+cx.fillStyle=Math.random()<.04?"#d9ffe3":"#39ff6a";cx.fillText(ch,i*fs,y);
+cols[i]=y>H&&Math.random()>.975?0:cols[i]+1}}
+function loop(t){if(!still.matches&&!document.hidden&&onscreen&&t-last>(narrow.matches?90:55)){step();last=t}requestAnimationFrame(loop)}
+const io=new IntersectionObserver(es=>{onscreen=es[0].isIntersecting});io.observe(cv);
+const ro=new ResizeObserver(size);ro.observe(cv);requestAnimationFrame(loop);
+}</script>
+<script>/*BUNDLE*/</script>
+</body>
+</html>

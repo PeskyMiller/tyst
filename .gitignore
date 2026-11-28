@@ -1,0 +1,25 @@
+# Build output
+build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Web tooling (installed with npm ci)
+web/node_modules/
+
+# Signing keys must NEVER be committed
+*.jks
+*.keystore
+keystore.properties
+
+# macOS
+.DS_Store

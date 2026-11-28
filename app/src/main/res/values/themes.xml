@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tyst_bg">#FF010402</color>
+    <color name="tyst_green">#FF39FF6A</color>
+
+    <style name="Theme.Tyst" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tyst_bg</item>
+        <item name="android:colorBackground">@color/tyst_bg</item>
+        <item name="android:colorAccent">@color/tyst_green</item>
+        <item name="android:statusBarColor">@color/tyst_bg</item>
+        <item name="android:navigationBarColor">@color/tyst_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

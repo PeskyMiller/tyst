@@ -1,0 +1,43 @@
+// Builds Tyst's user interface into one self-contained HTML file for the Android app.
+//
+//   web/src/template.html  the page layout and styles
+//   web/src/app.js         the user interface code
+//   web/src/core.js        encryption helpers around the age-encryption library
+//
+// Output: app/src/main/assets/index.html (committed, and rebuilt in CI to check it matches).
+// Fonts are embedded, because the app has no internet access.
+import { build } from "esbuild";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const out = join(here, "..", "app", "src", "main", "assets", "index.html");
+
+const result = await build({
+  entryPoints: [join(here, "src", "app.js")],
+  bundle: true,
+  format: "iife",
+  minify: true,
+  target: "es2022",
+  legalComments: "none",
+  write: false,
+});
+const js = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
+
+const font = (pkg, file, family, weight) => {
+  const data = readFileSync(join(here, "node_modules", "@fontsource", pkg, "files", file)).toString("base64");
+  return `@font-face{font-family:"${family}";font-style:normal;font-weight:${weight};font-display:swap;src:url(data:font/woff2;base64,${data}) format("woff2")}`;
+};
+const fonts = [
+  font("vt323", "vt323-latin-400-normal.woff2", "VT323", 400),
+  ...[400, 500, 600, 700].map(w => font("jetbrains-mono", `jetbrains-mono-latin-${w}-normal.woff2`, "JetBrains Mono", w)),
+].join("\n");
+
+const template = readFileSync(join(here, "src", "template.html"), "utf8");
+if (!template.includes("/*FONTS*/") || !template.includes("/*BUNDLE*/")) throw new Error("template.html is missing a placeholder");
+const html = template.replace("/*FONTS*/", () => fonts).replace("/*BUNDLE*/", () => js);
+
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, html);
+console.log(`Wrote ${out} (${(html.length / 1024).toFixed(0)} KB)`);
