@@ -45,13 +45,25 @@ jobs:
           java-version: 17
 
       - name: Set up Gradle (and check the Gradle wrapper is genuine)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
-      - name: Build the app
-        run: ./gradlew --no-daemon assembleDebug
+      - name: Build the app (a debug build for testing, and an unsigned release build to check it shrinks correctly)
+        run: ./gradlew --no-daemon assembleDebug assembleRelease
+
+      - name: Check the app requests no permissions at all
+        run: |
+          AAPT2="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2"
+          for APK in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
+            echo "== $APK"
+            "$AAPT2" dump permissions "$APK"
+            if "$AAPT2" dump permissions "$APK" | grep -q "uses-permission"; then
+              echo "::error::$APK requests a permission. Tyst promises to request none, not even internet."
+              exit 1
+            fi
+          done
 
       - name: Make the app downloadable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: tyst-debug
           path: app/build/outputs/apk/debug/*.apk
