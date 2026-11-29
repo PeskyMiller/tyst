@@ -93,3 +93,12 @@ test("imageType recognises common images", () => {
   assert.equal(c.imageType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])), "image/jpeg");
   assert.equal(c.imageType(enc("hello world!")), null);
 });
+
+test("checkRecipient accepts real keys and explains bad ones", async () => {
+  const k = await c.newKey(false), pq = await c.newKey(true);
+  assert.deepEqual(c.checkRecipient(" " + k.pub + "\n"), { key: k.pub, pq: false });
+  assert.equal(c.checkRecipient(pq.pub).pq, true);
+  assert.match(c.checkRecipient("ssh-ed25519 AAAA").error, /SSH/);
+  assert.match(c.checkRecipient("hello").error, /start with age1/);
+  assert.match(c.checkRecipient(k.pub.slice(0, -3)).error, /isn't valid/);
+});

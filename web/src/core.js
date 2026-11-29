@@ -180,3 +180,12 @@ export function passHint(p, generated) {
   if (p.length < 14) return { level: "warn", text: "Short passphrases can be guessed offline. Generate one instead?" };
   return { level: "ok", text: "Long enough, as long as it isn't a common phrase." };
 }
+
+// Checks one public key. Returns { key, pq } or { error } with a message for people.
+export function checkRecipient(input) {
+  const r = (input || "").trim();
+  if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
+  if (!r.startsWith("age1")) return { error: "That isn't a public key. Public keys start with age1." };
+  try { new age.Encrypter().addRecipient(r); } catch { return { error: "That public key isn't valid. Check that you copied all of it." }; }
+  return { key: r, pq: r.startsWith("age1pq1") };
+}

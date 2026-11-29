@@ -67,8 +67,8 @@ const S = {
   tab: "enc",
   overlay: null,          // null | "about" | "licenses" | "keyhelp"
   sheet: null,            // null | { kind: "newkey" } | { kind: "options", ... }
-  enc: { screen: "home", src: "file", files: [], text: "", method: "pass", pass: "", show: false, generated: false, recips: "", result: null, err: "" },
-  dec: { screen: "home", src: "file", file: null, text: "", info: null, pass: "", show: false, ids: "", result: null, err: "" },
+  enc: { screen: "home", src: "file", files: [], text: "", method: "pass", pass: "", show: false, generated: false, recips: [], result: null, err: "" },
+  dec: { screen: "home", src: "file", file: null, text: "", info: null, pass: "", show: false, ids: "", result: null, err: "", reveal: false },
   keys: [],
   hist: { enc: [], dec: [] },
   work: null,             // { kind, title, sub, frac, cancel }
@@ -105,7 +105,7 @@ async function pasteText() {
 }
 
 /* ---------- encryption runs in a background thread ---------- */
-// So the code rain keeps moving while scrypt or a big file is being processed.
+// So the screen stays smooth while scrypt or a big file is being processed.
 // If a worker can't start, the same functions run on the main thread instead.
 const Crypto = (() => {
   let w = null, seq = 0; const waiting = new Map();
@@ -131,43 +131,6 @@ function snack(msg) {
 }
 
 /* ---------- animations ---------- */
-const GLYPHS = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン0123456789$#%&*+=<>";
-// Smooth code rain: characters sit on a grid and stay crisp; each column's head moves at its own
-// speed every frame, and its trail fades continuously behind it, so the motion reads as fluid.
-function startRain(cv) {
-  const cx = cv.getContext("2d"), fs = 15, T = 16;   // cell size, trail length in cells
-  let cols = [], W = 0, H = 0, raf = 0, last = 0, slow = 1;
-  const glyph = () => GLYPHS[Math.random() * GLYPHS.length | 0];
-  const reset = (col, top) => { col.y = top ? -Math.random() * H * .6 : Math.random() * H * 1.2 - H * .2; col.v = 140 + Math.random() * 160; col.g = new Map(); };
-  const size = () => {
-    const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height;
-    cv.width = W * d; cv.height = H * d; cx.setTransform(d, 0, 0, d, 0, 0);
-    cols = Array.from({ length: Math.floor(W / fs) }, () => { const col = {}; reset(col, false); return col; });
-  };
-  const loop = t => {
-    const dt = Math.min(48, last ? t - last : 16) / 1000; last = t;
-    cx.fillStyle = "#010402"; cx.fillRect(0, 0, W, H);
-    cx.font = fs + "px VT323, monospace"; cx.textBaseline = "top";
-    for (let i = 0; i < cols.length; i++) {
-      const col = cols[i]; col.y += col.v * slow * dt;
-      const pos = col.y / fs, head = Math.floor(pos), frac = pos - head;
-      for (let k = 0; k < T; k++) {
-        const cell = head - k; if (cell < 0) break;
-        if (!col.g.has(cell) || Math.random() < .004) col.g.set(cell, glyph());
-        const a = Math.max(0, 1 - (k + frac) / T);
-        cx.fillStyle = k === 0 ? `rgba(217,255,227,${.6 + .4 * (1 - frac)})` : `rgba(57,255,106,${a * .9})`;
-        cx.fillText(col.g.get(cell), i * fs, cell * fs);
-      }
-      if (col.g.size > T * 2) for (const key of col.g.keys()) { if (key < head - T) col.g.delete(key); }
-      if ((head - T) * fs > H) reset(col, true);
-    }
-    raf = requestAnimationFrame(loop);
-  };
-  size(); raf = requestAnimationFrame(loop);
-  const stop = () => cancelAnimationFrame(raf);
-  stop.slow = () => { slow = .2; };
-  return stop;
-}
 // "Decode" effect: random characters settle into the final text, left to right.
 function scramble(el, final, ms = 650) {
   const set = v => { if ("value" in el && el.tagName === "INPUT") el.value = v; else el.textContent = v; };
@@ -201,6 +164,12 @@ const aboutBtn = () => h("button", { class: "ib", type: "button", "aria-label": 
 function seg(label, value, options, onpick) {
   return h("div", { class: "seg", role: "group", "aria-label": label },
     options.map(([v, text]) => h("button", { type: "button", "aria-pressed": String(value === v), onclick: () => onpick(v) }, value === v ? icon("check", true) : null, text)));
+}
+// A text box with a clear (×) button that shows only when there's text.
+function clearable(ta, onclear) {
+  const x = h("button", { class: "ib clr", type: "button", "aria-label": "Clear", hidden: !ta.value || null, onclick: onclear }, icon("close"));
+  ta.addEventListener("input", () => { x.hidden = !ta.value; });
+  return h("div", { class: "clearable" }, ta, x);
 }
 function bottom(...kids) { return h("div", { class: "bottom" }, kids); }
 function nav() {
@@ -253,7 +222,7 @@ function clearHistory(kind) {
 }
 function openHistory(kind, it) {
   if (kind === "enc") { S.enc.result = { items: [it], summary: it.lockedWith }; S.enc.screen = "done"; }
-  else { S.dec.result = it; S.dec.screen = "done"; }
+  else { S.dec.result = it; S.dec.reveal = false; S.dec.screen = "done"; }
   render();
 }
 
@@ -267,8 +236,8 @@ function encHome() {
        E.files.length ? h("p", { class: "muted" }, `${plural(E.files.length, "file", "files")} · ${c.fmtBytes(E.files.reduce((a, f) => a + f.size, 0))}`) : null,
        E.files.length ? h("div", { class: "list" }, E.files.map((f, i) => fileRow(f.name, c.fmtBytes(f.size), () => { E.files.splice(i, 1); render(); }, /\.(jpe?g|png|gif|webp|heic)$/i.test(f.name) ? "image" : "file"))) : null,
        N ? h("p", { class: "muted" }, "You can also share files to Tyst from other apps.") : null]
-    : [h("textarea", { id: "enctext", "aria-label": "Text to encrypt", placeholder: "Type or paste the text to encrypt", value: E.text, autocapitalize: "sentences",
-        oninput: e => { E.text = e.target.value; go.disabled = !E.text; } })];
+    : [clearable(h("textarea", { id: "enctext", "aria-label": "Text to encrypt", placeholder: "Type or paste the text to encrypt", value: E.text, autocapitalize: "sentences",
+        oninput: e => { E.text = e.target.value; go.disabled = !E.text; } }), () => { E.text = ""; render(); $("#enctext").focus(); })];
   return h("div", { class: "screen" }, brandBar(aboutBtn()),
     h("main", { class: "body" }, h("h1", { class: "h" }, "What do you want to encrypt?"),
       seg("What to encrypt", E.src, [["file", "Files"], ["text", "Text"]], v => { E.src = v; render(); }),
@@ -298,14 +267,29 @@ function encLock() {
       h("div", { class: "note" }, icon("info", true), h("span", {}, "There's no way to recover a forgotten passphrase. Save it in your password manager before you continue."))];
     updateHint();
   } else {
-    const ta = h("textarea", { id: "recips", "aria-label": "Public keys", placeholder: "age1… one public key per line", value: E.recips, spellcheck: "false", autocapitalize: "off", autocorrect: "off", oninput: e => { E.recips = e.target.value; } });
-    const add = k => { if (!E.recips.includes(k)) E.recips = (E.recips.trim() ? E.recips.trim() + "\n" : "") + k; render(); };
-    body = [h("p", { class: "lead" }, "Paste the public key of the person who should open it. Only their secret key will."),
-      ta,
+    const has = key => E.recips.some(r => r.key === key);
+    const short = key => key.slice(0, key.startsWith("age1pq1") ? 12 : 9) + "…" + key.slice(-4);
+    const addKey = (key, label) => {
+      const r = c.checkRecipient(key);
+      if (r.error) { E.err = r.error; render(); return; }
+      if (has(r.key)) return;
+      if (E.recips.length && E.recips[0].pq !== r.pq) { E.err = "Post-quantum and classic keys can't be mixed in one file."; render(); return; }
+      E.recips.push({ ...r, label }); E.err = ""; render();
+    };
+    body = [h("p", { class: "lead" }, "Add the public key of whoever should open it. Only their secret key will."),
+      E.recips.length
+        ? h("div", { class: "list" }, E.recips.map((r, i) => fileRow(r.label || "Pasted key", (r.pq ? "Post-quantum · " : "Classic · ") + short(r.key), () => { E.recips.splice(i, 1); E.err = ""; render(); }, "key")))
+        : h("p", { class: "muted" }, "No keys added yet."),
       h("div", { class: "chips" },
-        h("button", { class: "chip", type: "button", onclick: async () => { const t = (await pasteText()).trim(); if (t) add(t); else snack("The clipboard is empty"); } }, icon("paste", true), "Paste"),
-        S.keys.map(k => h("button", { class: "chip" + (E.recips.includes(k.pub) ? " on" : ""), type: "button", onclick: () => add(k.pub) }, icon("key", true), k.name))),
-      h("p", { class: "muted" }, "Post-quantum and classic keys can't be mixed in one file. SSH keys aren't supported.")];
+        h("button", { class: "chip", type: "button", onclick: async () => {
+          const t = (await pasteText()).trim(); if (!t) { snack("The clipboard is empty"); return; }
+          const lines = t.split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith("#"));
+          for (const line of lines) addKey(line, null);
+        } }, icon("paste", true), "Paste a key"),
+        S.keys.map(k => h("button", { class: "chip" + (has(k.pub) ? " on" : ""), type: "button", "aria-pressed": String(has(k.pub)),
+          onclick: () => { if (has(k.pub)) { E.recips = E.recips.filter(r => r.key !== k.pub); E.err = ""; render(); } else addKey(k.pub, k.name); } },
+          icon(has(k.pub) ? "check" : "key", true), k.name))),
+      h("p", { class: "muted" }, "Post-quantum and classic keys can't be mixed in one file.")];
   }
   return h("div", { class: "screen" }, ...stepBar("Lock it", "Step 2 of 2 · " + what, () => { E.screen = "home"; render(); }),
     h("main", { class: "body" }, h("h1", { class: "h" }, "How should it be locked?"),
@@ -321,19 +305,19 @@ async function runEncrypt() {
     if (!E.pass) { E.err = "Enter a passphrase, or tap Generate."; render(); return; }
     opts = { passphrase: E.pass };
   } else {
-    opts = { recipients: c.parseRecipients(E.recips) };
-    if (!opts.recipients.length) { E.err = "Add at least one public key (it starts with age1)."; render(); return; }
+    opts = { recipients: E.recips.map(r => r.key) };
+    if (!opts.recipients.length) { E.err = "Add the public key of whoever should open it."; render(); return; }
   }
   const sources = E.src === "file" ? E.files.slice() : [{ name: "message.txt", size: E.text.length, text: E.text }];
   const summary = opts.passphrase != null ? "Locked with a passphrase" : `Locked to ${plural(opts.recipients.length, "key", "keys")}`;
-  const label = src => src.text != null ? "Encrypting text…" : sources.length > 1 ? `Encrypting ${src.name} · ${sources.indexOf(src) + 1} of ${sources.length}…` : `Encrypting ${src.name}…`;
+  const label = src => src.text != null ? "Encrypting the text…" : sources.length > 1 ? `Encrypting ${src.name} · ${sources.indexOf(src) + 1} of ${sources.length}…` : `Encrypting ${src.name}…`;
   const work = beginWork("enc");
-  const covered = rainStart(label(sources[0]), work.onCancel);
+  busyStart(liveButton(), "Encrypting…", label(sources[0]), work.onCancel);
   const t0 = performance.now(); const items = [];
   try {
     for (const src of sources) {
       if (work.cancel) return;
-      rainSay(label(src));
+      busySay(label(src));
       const data = src.text != null ? src.text : await src.read();
       let armored;
       try { armored = await Crypto.encrypt(data, opts); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
@@ -341,17 +325,17 @@ async function runEncrypt() {
       items.push({ name: src.name + ".age", srcName: src.name, isText: src.text != null, armored, bytes: c.dearmor(armored), lockedWith: summary, saved: false, copied: false, time: timeNow(),
         cmd: opts.passphrase != null ? `age -p -o "${src.name}.age" "${src.name}"` : `age -r <key> -o "${src.name}.age" "${src.name}"` });
     }
-    await covered;
-    const rest = 800 - (performance.now() - t0); if (rest > 0 && !reduced()) await sleep(rest);   // let the rain register
+    const rest = MIN_WORK() - (performance.now() - t0); if (rest > 0) await sleep(rest);
   } catch (e) {
     if (work.cancel) return;
-    S.work = null; E.err = e.message || String(e); render(); await rainEnd(); return;
+    busyStop(); S.work = null; E.err = e.message || String(e); render(); return;
   }
   if (work.cancel) return;
+  busyStop();
   S.hist.enc.unshift(...items.slice().reverse());
-  E.result = { items, summary };
+  E.result = { items, summary, fresh: true };
   E.files = []; E.text = ""; E.pass = ""; E.show = false; E.generated = false; E.err = "";
-  S.work = null; E.screen = "done"; render({ instant: true }); await rainEnd();
+  S.work = null; E.screen = "done"; render();
 }
 
 function encDone() {
@@ -373,11 +357,15 @@ function encDone() {
         h("span", { style: "flex:1" }),
         h("button", { class: "ib", type: "button", "aria-label": "More options for " + it.name, onclick: () => { S.sheet = { kind: "encopts", it }; render(); } }, icon("more")))));
   };
+  const title = R.items.length === 1 && R.items[0].isText ? "Text encrypted" : plural(R.items.length, "file", "files") + " encrypted";
+  const heading = h("h1", { class: "h" }, title);
+  const cards = R.items.map(card);
+  if (R.fresh) { R.fresh = false; decodeIn([[heading, title], ...cards.map((cd, i) => [cd.querySelector(".n"), R.items[i].isText ? "Text message" : R.items[i].name])]); }
   return h("div", { class: "screen" }, appBar(many ? "Encrypted" : "Encrypted file", { close }),
     h("main", { class: "body" },
       h("div", { class: "done" }, h("div", { class: "ok" }, icon("check")),
-        h("div", {}, h("h1", { class: "h" }, R.items.length === 1 && R.items[0].isText ? "Text encrypted" : plural(R.items.length, "file", "files") + " encrypted"), h("p", { class: "muted" }, R.summary))),
-      R.items.map(card)),
+        h("div", {}, heading, h("p", { class: "muted" }, R.summary))),
+      cards),
     bottom(h("button", { class: "btn", type: "button", onclick: close }, "Done")));
 }
 
@@ -407,8 +395,8 @@ function decHome() {
             h("input", { type: "file", style: "position:absolute;width:1px;height:1px;opacity:0", onchange: e => { const f = e.target.files[0]; e.target.value = ""; if (f) chooseDecFile(asFile(f)); } }))))
       : zone("Choose an .age file", N ? "Opens Android's file picker" : "Or drop it here", fs => { if (fs[0]) chooseDecFile(asFile(fs[0])); });
   } else {
-    content = [h("textarea", { id: "dectext", "aria-label": "Encrypted text", placeholder: "-----BEGIN AGE ENCRYPTED FILE-----", value: D.text, spellcheck: "false", autocapitalize: "off", autocorrect: "off",
-      oninput: e => { D.text = e.target.value; go.disabled = !D.text.trim(); } }),
+    content = [clearable(h("textarea", { id: "dectext", "aria-label": "Encrypted text", placeholder: "-----BEGIN AGE ENCRYPTED FILE-----", value: D.text, spellcheck: "false", autocapitalize: "off", autocorrect: "off",
+      oninput: e => { D.text = e.target.value; go.disabled = !D.text.trim(); } }), () => { D.text = ""; D.err = ""; render(); }),
       h("div", { class: "chips" }, h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.text = t; render(); } else snack("The clipboard is empty"); } }, icon("paste", true), "Paste")),
       h("p", { class: "err", role: "alert" }, D.err)];
   }
@@ -462,77 +450,96 @@ async function runDecrypt(opts, quiet) {
     if (opts.identities && !opts.identities.length) { D.err = "Paste a secret key. It starts with AGE-SECRET-KEY-."; render(); return false; }
   }
   const work = beginWork("dec");
-  const covered = rainStart("Decrypting " + (D.file.fromText ? "the pasted text" : D.file.name) + "…", work.onCancel);
+  busyStart(liveButton(), "Decrypting…", "Decrypting " + (D.file.fromText ? "the pasted text" : D.file.name) + "…", work.onCancel);
   const t0 = performance.now(); let out;
   try {
     out = await Crypto.decrypt(D.file.raw.slice(), opts);
     if (work.cancel) return false;
-    await covered;
-    const rest = 800 - (performance.now() - t0); if (rest > 0 && !reduced()) await sleep(rest);
+    const rest = MIN_WORK() - (performance.now() - t0); if (rest > 0) await sleep(rest);
   } catch (e) {
     if (work.cancel) return false;
-    S.work = null;
+    busyStop(); S.work = null;
     if (quiet) D.screen = "unlock"; else D.err = e.message || String(e);   // none of this session's keys fit: ask for one
-    render({ instant: true }); await rainEnd(); return false;
+    render(); return false;
   }
   if (work.cancel) return false;
+  busyStop();
   const name = D.file.fromText ? "decrypted.txt" : c.decryptedName(D.file.name);
   const img = c.imageType(out); const text = img ? null : c.asText(out);
-  const item = { name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, mime: img || (text != null ? "text/plain" : ""), saved: false, time: timeNow() };
+  const item = { name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, mime: img || (text != null ? "text/plain" : ""), saved: false, time: timeNow(), fresh: true };
   S.hist.dec.unshift(item);
-  D.result = item; D.file = null; D.info = null; D.text = ""; D.pass = ""; D.ids = ""; D.show = false; D.err = "";
-  S.work = null; D.screen = "done"; render({ instant: true }); await rainEnd(); return true;
+  D.result = item; D.reveal = false; D.file = null; D.info = null; D.text = ""; D.pass = ""; D.ids = ""; D.show = false; D.err = "";
+  S.work = null; D.screen = "done"; render(); return true;
 }
 function decDone() {
   const it = S.dec.result;
-  const close = () => { S.dec.screen = "home"; render(); };
-  const preview = it.image ? h("div", { class: "preview" }, h("img", { src: it.image, alt: "Preview of " + it.name }))
+  const close = () => { S.dec.screen = "home"; S.dec.reveal = false; render(); };
+  const viewable = !!it.image || it.text != null;
+  const hidden = viewable && !S.dec.reveal;
+  const preview = hidden
+    ? h("button", { class: "preview veil", type: "button", onclick: () => { S.dec.reveal = true; render(); } },
+        h("span", { class: "vc" }, icon("eye"), h("strong", {}, "Tap to view"), h("span", { class: "muted" }, it.image ? "The photo stays hidden until you tap." : "The text stays hidden until you tap.")))
+    : it.image ? h("div", { class: "preview" }, h("img", { src: it.image, alt: "Preview of " + it.name }))
     : it.text != null ? h("div", { class: "preview" }, h("pre", { tabindex: "0" }, it.text.length > 20000 ? it.text.slice(0, 20000) + "\n…" : it.text))
     : h("div", { class: "preview", style: "min-height:140px;color:var(--mute)" }, h("div", { style: "display:grid;justify-items:center;gap:8px" }, icon("file"), "No preview for this kind of file"));
+  const nameEl = h("div", { class: "n", style: "font-size:17px;color:var(--hi)" }, it.name);
+  if (it.fresh) { it.fresh = false; decodeIn([[nameEl, it.name]]); }
   return h("div", { class: "screen" }, appBar("Decrypted", { close }),
     h("main", { class: "body" }, preview,
-      h("div", { class: "rt" }, h("div", { class: "n", style: "font-size:17px;color:var(--hi)" }, it.name), h("div", { class: "d" }, c.fmtBytes(it.bytes.length) + (it.saved ? " · saved" : ""))),
+      h("div", { class: "rt" }, nameEl, h("div", { class: "d" }, c.fmtBytes(it.bytes.length) + (it.saved ? " · saved" : ""))),
       h("div", { class: "btns" },
         h("button", { class: "btn " + (it.saved ? "tonal" : "fill"), type: "button", onclick: async () => {
           const plan = c.savePlan(it.name, it.bytes);
           if (await saveFile(plan.filename, plan.data)) { it.saved = true; snack("Saved " + plan.filename); render(); } else snack("Not saved");
         } }, icon(it.saved ? "check" : "save", true), it.saved ? "Saved" : "Save"),
         canShare ? h("button", { class: "btn", type: "button", onclick: () => shareFile(it.name, it.bytes) }, icon("share", true), "Share") : null,
-        it.text != null ? h("button", { class: "btn", type: "button", onclick: async () => snack((await copyText(it.text, true)) ? "Copied" : "Copying is blocked here") }, icon("copy", true), "Copy") : null),
+        it.text != null ? h("button", { class: "btn", type: "button", onclick: async () => snack((await copyText(it.text, true)) ? "Copied" : "Copying is blocked here") }, icon("copy", true), "Copy") : null,
+        viewable && !hidden ? h("button", { class: "btn", type: "button", onclick: () => { S.dec.reveal = false; render(); } }, icon("eyeOff", true), "Hide") : null),
       h("div", { class: "note" }, icon("info", true), h("span", {}, "Nothing is kept. Closing Tyst clears this, and Clear on the Decrypt screen wipes it right away."))),
     bottom(h("button", { class: "btn", type: "button", onclick: close }, "Done")));
 }
 
-/* ---------- Rain: the transition from step 2 to the result ---------- */
-// Tapping Encrypt or Decrypt pours code rain over the screen, the work happens behind it,
-// and the rain drains away to reveal the result. Only if the work takes a while (big files)
-// does a status line with Cancel appear. With Remove animations on, there's no rain at all.
-const Rain = { el: null, stop: null, timer: 0, say: null };
-function rainStart(text, onCancel) {
-  if (reduced()) return Promise.resolve();
-  const cv = h("canvas", { "aria-hidden": "true" });
-  const say = h("p", { class: "muted", style: "margin:0;color:var(--hi)" }, text);
-  const status = h("div", { class: "rainstatus", role: "status" }, say, h("button", { class: "btn", type: "button", onclick: onCancel }, "Cancel"));
-  const el = h("div", { class: "rainover" }, cv, status);
-  $("#app").append(el);
-  Rain.el = el; Rain.say = say; Rain.stop = startRain(cv);
-  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("cover")));
-  Rain.timer = setTimeout(() => status.classList.add("show"), 2000);
-  return sleep(430);
+/* ---------- Working: the button decodes while the work runs ---------- */
+// Same idea as making a key: characters scramble in place. Tapping Encrypt/Decrypt turns the
+// button's label into shifting characters for at least a moment; the result then pushes in and
+// its text decodes into place. A status line with Cancel appears only if the work takes over 2 s.
+const Busy = { raf: 0, timer: 0, line: null, say: null };
+const MIN_WORK = () => reduced() ? 0 : 650;
+function busyStart(btn, plain, status, onCancel) {
+  if (btn) {
+    btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.setAttribute("aria-label", plain);
+    if (reduced()) btn.textContent = plain;
+    else {
+      const chars = "abcdefghjkmnpqrstuvwxyz23456789#$%&*";
+      let last = 0;
+      const tick = t => {
+        if (t - last > 55) { last = t; btn.textContent = Array.from({ length: 19 }, (_, i) => i % 5 === 4 ? "-" : chars[Math.random() * chars.length | 0]).join(""); }
+        Busy.raf = requestAnimationFrame(tick);
+      };
+      Busy.raf = requestAnimationFrame(tick);
+    }
+  }
+  const say = h("span", {}, status);
+  const line = h("div", { class: "busyline", role: "status" }, say, h("button", { class: "btn", type: "button", onclick: onCancel }, "Cancel"));
+  if (btn) btn.after(line);
+  Busy.line = line; Busy.say = say;
+  Busy.timer = setTimeout(() => line.classList.add("show"), 2000);
 }
-function rainSay(text) { if (Rain.say) Rain.say.textContent = text; }
-async function rainEnd() {
-  const el = Rain.el; if (!el) return;
-  Rain.el = null; clearTimeout(Rain.timer);
-  el.classList.add("drain"); await sleep(540);
-  if (Rain.stop) Rain.stop(); el.remove();
+function busySay(text) { if (Busy.say) Busy.say.textContent = text; }
+function busyStop() {
+  cancelAnimationFrame(Busy.raf); clearTimeout(Busy.timer);
+  if (Busy.line) Busy.line.remove();
+  Busy.line = null; Busy.say = null;
 }
 function beginWork(kind) {
   const work = { kind, cancel: false };
-  work.onCancel = () => { if (work.cancel) return; work.cancel = true; S.work = null; rainEnd(); syncBack(); snack("Cancelled"); };
+  work.onCancel = () => { if (work.cancel) return; work.cancel = true; S.work = null; busyStop(); render(); snack("Cancelled"); };
   S.work = work; syncBack();
   return work;
 }
+const liveButton = () => document.querySelector("#app .screen:not(.leave) .bottom .btn.fill");
+// Decode the result's text into place once, when it first appears.
+function decodeIn(els) { if (reduced()) return; requestAnimationFrame(() => els.forEach(([el, text], i) => scramble(el, text, 550 + i * 120))); }
 
 /* ---------- Keys ---------- */
 function keyIntro(asHelp) {
@@ -731,7 +738,7 @@ function canGoBack() {
 }
 // Android's back gesture (called by the app). Returns true if it went back inside Tyst.
 window.tystBack = () => {
-  if (S.work) { S.work.onCancel(); return true; }        // back during the rain cancels
+  if (S.work) { S.work.onCancel(); return true; }        // back while working cancels
   if (S.sheet) { S.sheet = null; render(); return true; }
   if (S.overlay === "licenses") { S.overlay = "about"; render(); return true; }
   if (S.overlay) { S.overlay = null; render(); return true; }
