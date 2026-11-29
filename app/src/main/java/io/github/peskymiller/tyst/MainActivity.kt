@@ -17,6 +17,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
@@ -43,6 +46,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 /**
  * Tyst's one and only screen.
@@ -62,6 +67,9 @@ import java.io.InputStream
  *
  * Nothing outlives the session. Tyst wipes everything (results, keys, shared files, its own clipboard
  * entries) when the screen turns off, after a minute in the background, and when you back out of it.
+ * Android 14+ freezes apps in the background, so timers and broadcasts may not run while Tyst is away:
+ * the page is hidden as Tyst leaves, and on return Tyst checks how long it was gone and wipes before
+ * showing anything.
  */
 class MainActivity : Activity() {
 
@@ -73,13 +81,22 @@ class MainActivity : Activity() {
     private var canGoBack = false
     private val handler = Handler(Looper.getMainLooper())
     private val wipeLater = Runnable { wipe("away") }
+    private var stoppedAt = 0L          // SystemClock.elapsedRealtime() when Tyst left the screen, 0 while in front
+    private var screenWentOff = false   // the screen turned off since Tyst left
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) = wipe("locked")
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (stoppedAt != 0L) screenWentOff = true
+            wipe("locked")
+        }
     }
-    private var restarted = false   // Android closed Tyst in the background and is starting it again
+    private var restartReason: String? = null   // why Android started Tyst again: "background" or "crashed"
+    private var crashed = false
+    private var webGone = false
+    private var wipes = 0                        // goes up with every wipe, so late results from before are dropped
+    private val incomingWorker = Executors.newSingleThreadExecutor()
 
-    // The last secret Tyst copied, so it can take it off the clipboard again (and only that).
-    private var secretClipStamp: Long? = null
+    // The last secret Tyst copied (as a hash), so it can take it off the clipboard again, and only that.
+    private var secretClipHash: ByteArray? = null
     private var secretClipAt = 0L
     private val clearClipLater = Runnable { clearSecretClip(onlyIfExpired = false) }
 
@@ -89,7 +106,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        restarted = savedInstanceState?.getBoolean(STATE_STARTED) == true
+        restartReason = savedInstanceState?.getString(STATE_REASON)
         File(cacheDir, "shared").deleteRecursively()   // versions before 0.8 wrote shared files here
 
         // Keep secrets out of screenshots, screen recordings and the recent-apps overview.
@@ -145,10 +162,8 @@ class MainActivity : Activity() {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 pageReady = true
-                if (restarted) {
-                    restarted = false
-                    web.evaluateJavascript("window.tystNotice && window.tystNotice('restarted')", null)
-                }
+                restartReason?.let { web.evaluateJavascript("window.tystNotice && window.tystNotice(${JSONObject.quote(it)})", null) }
+                restartReason = null
                 pendingIncoming.forEach { deliverIncoming(it) }
                 pendingIncoming.clear()
             }
@@ -156,7 +171,12 @@ class MainActivity : Activity() {
             // If the page's process crashes (usually out of memory), start fresh instead of closing Tyst.
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 pageReady = false   // the page is gone; there's nothing to call in it
-                wipe("restarted")
+                crashed = true
+                wipe("crashed")
+                // Android requires the dead WebView to be taken out and destroyed before anything else.
+                (web.parent as? ViewGroup)?.removeView(web)
+                web.destroy()
+                webGone = true
                 recreate()
                 return true
             }
@@ -205,17 +225,36 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, screenOffFilter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(screenOff, screenOffFilter)
 
-        handleIncoming(intent)
+        // A share or "Open with" only on a fresh start. When Android recreates Tyst it hands over the
+        // original intent again, which would bring back a file from before the restart.
+        if (savedInstanceState == null) handleIncoming(intent)
     }
 
     override fun onStart() {
         super.onStart()
         handler.removeCallbacks(wipeLater)
+        val away = if (stoppedAt == 0L) 0L else SystemClock.elapsedRealtime() - stoppedAt
+        val wasLocked = screenWentOff
+        stoppedAt = 0L
+        screenWentOff = false
+        // Android may have frozen Tyst before the timer or the screen-off message could run: wipe now,
+        // and show the page again only once that's done.
+        if (wasLocked || away >= WIPE_AFTER_MS) wipe(if (wasLocked) "locked" else "away") { web.visibility = View.VISIBLE }
+        else web.visibility = View.VISIBLE
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) handler.postDelayed(wipeLater, WIPE_AFTER_MS)
+        if (isChangingConfigurations) return
+        stoppedAt = SystemClock.elapsedRealtime()
+        web.visibility = View.INVISIBLE   // nothing to glimpse if Tyst comes back before it has wiped
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!power.isInteractive) {
+            screenWentOff = true
+            wipe("locked")
+        } else {
+            handler.postDelayed(wipeLater, WIPE_AFTER_MS)
+        }
     }
 
     // Android only lets an app look at the clipboard while it has focus, so a secret that should have
@@ -225,21 +264,29 @@ class MainActivity : Activity() {
         if (hasFocus) clearSecretClip(onlyIfExpired = true)
     }
 
-    // Marks that Tyst was running, so a restart by Android can be told apart from a fresh start.
+    // Marks that Tyst was running, and why it may start again, so a restart can be told apart from a
+    // fresh start. Nothing else is saved.
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(STATE_STARTED, true)
+        outState.putString(STATE_REASON, if (crashed) "crashed" else "background")
     }
 
-    /** Forgets everything from this session, in the page and here. [reason] picks the page's message. */
-    private fun wipe(reason: String) {
+    /**
+     * Forgets everything from this session, in the page and here. [reason] picks the page's message;
+     * [then] runs once the page has wiped (or straight away if there's no page).
+     */
+    private fun wipe(reason: String, then: (() -> Unit)? = null) {
+        wipes++
         handler.removeCallbacks(wipeLater)
         SharedFilesProvider.clear()
         pendingIncoming.clear()
         pendingSave?.let { it.bytes.fill(0); notifySaved(it.id, false) }
         pendingSave = null
+        filePickerCallback?.onReceiveValue(null)
+        filePickerCallback = null
         clearSecretClip(onlyIfExpired = false)
-        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe(${JSONObject.quote(reason)})", null)
+        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe(${JSONObject.quote(reason)})") { then?.invoke() }
+        else then?.invoke()
     }
 
     // Tyst is already open and something new is shared to it.
@@ -257,7 +304,7 @@ class MainActivity : Activity() {
         fun copy(text: String, sensitive: Boolean): Boolean {
             runOnUiThread {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = ClipData.newPlainText("Tyst", text)
+                val clip = ClipData.newPlainText(if (sensitive) SECRET_LABEL else CLIP_LABEL, text)
                 if (sensitive) {
                     // Android 13+ then hides the content in the "Copied" preview and keyboard suggestions.
                     clip.description.extras = PersistableBundle().apply { putBoolean(EXTRA_IS_SENSITIVE, true) }
@@ -265,12 +312,12 @@ class MainActivity : Activity() {
                 clipboard.setPrimaryClip(clip)
                 handler.removeCallbacks(clearClipLater)
                 if (sensitive) {
-                    // Remember which clip is ours, then take it off the clipboard after a minute.
-                    secretClipStamp = clipboard.primaryClipDescription?.timestamp
-                    secretClipAt = System.currentTimeMillis()
+                    // Remember which clip is ours (by its hash), then take it off the clipboard after a minute.
+                    secretClipHash = sha256(text)
+                    secretClipAt = SystemClock.elapsedRealtime()
                     handler.postDelayed(clearClipLater, CLEAR_CLIP_AFTER_MS)
                 } else {
-                    secretClipStamp = null
+                    secretClipHash = null
                 }
             }
             return true
@@ -281,11 +328,12 @@ class MainActivity : Activity() {
         fun forgetCopied(text: String) {
             runOnUiThread {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                // Only look inside a clip that Tyst made, so other apps' clipboard content is never read.
+                val label = ownClipLabel(clipboard) ?: return@runOnUiThread
                 val clip = try { clipboard.primaryClip } catch (e: SecurityException) { null } ?: return@runOnUiThread
                 if (clip.itemCount == 0 || clip.getItemAt(0).text?.toString() != text) return@runOnUiThread
-                if (Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip()
-                else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
-                secretClipStamp = null
+                emptyClipboard(clipboard)
+                if (label == SECRET_LABEL) secretClipHash = null
                 handler.removeCallbacks(clearClipLater)
             }
         }
@@ -300,6 +348,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun share(filename: String, base64: String): Boolean {
+            if (base64.length > MAX_OUT_BASE64) return false
             val bytes = try { Base64.decode(base64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { return false }
             runOnUiThread { shareFile(cleanName(filename), bytes) }
             return true
@@ -337,6 +386,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun save(id: String, filename: String, base64: String) {
+            if (base64.length > MAX_OUT_BASE64) { notifySaved(id, false); return }
             val bytes = try {
                 Base64.decode(base64, Base64.DEFAULT)
             } catch (e: IllegalArgumentException) {
@@ -363,18 +413,32 @@ class MainActivity : Activity() {
     // ---- Clipboard ----
 
     private fun clearSecretClip(onlyIfExpired: Boolean) {
-        val stamp = secretClipStamp ?: return
-        if (onlyIfExpired && System.currentTimeMillis() - secretClipAt < CLEAR_CLIP_AFTER_MS) return
+        val hash = secretClipHash ?: return
+        if (onlyIfExpired && SystemClock.elapsedRealtime() - secretClipAt < CLEAR_CLIP_AFTER_MS) return
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         // Null while Tyst is in the background (Android 10+): try again when it's back.
-        val now = try { clipboard.primaryClipDescription } catch (e: SecurityException) { null } ?: return
-        if (now.timestamp == stamp) {
-            if (Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip()
-            else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+        val description = try { clipboard.primaryClipDescription } catch (e: SecurityException) { null } ?: return
+        if (description.label == SECRET_LABEL) {
+            val clip = try { clipboard.primaryClip } catch (e: SecurityException) { null } ?: return
+            val text = if (clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
+            if (text != null && sha256(text).contentEquals(hash)) emptyClipboard(clipboard)
         }
-        secretClipStamp = null   // cleared, or the user has copied something else since
+        secretClipHash = null   // cleared, or the user has copied something else since
         handler.removeCallbacks(clearClipLater)
     }
+
+    /** The label of the clipboard's clip if Tyst made it, read without looking at its content. */
+    private fun ownClipLabel(clipboard: ClipboardManager): String? {
+        val label = try { clipboard.primaryClipDescription?.label?.toString() } catch (e: SecurityException) { null }
+        return if (label == CLIP_LABEL || label == SECRET_LABEL) label else null
+    }
+
+    private fun emptyClipboard(clipboard: ClipboardManager) {
+        if (Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip()
+        else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+    }
+
+    private fun sha256(text: String): ByteArray = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
 
     // ---- Sharing in: files or text another app shared to Tyst ----
 
@@ -394,16 +458,22 @@ class MainActivity : Activity() {
             else -> return
         }
         // Only other apps' content:// files. A file:// address or Tyst's own provider would make Tyst
-        // read its own private files on another app's behalf.
-        uris.retainAll { it.scheme == ContentResolver.SCHEME_CONTENT && it.authority != SharedFilesProvider.AUTHORITY }
+        // read its own private files on another app's behalf. A user prefix ("0@…") in the address
+        // would hide the provider's name, so addresses with one are refused too.
+        uris.retainAll {
+            it.scheme == ContentResolver.SCHEME_CONTENT && it.encodedAuthority?.contains('@') == false &&
+                it.host != SharedFilesProvider.AUTHORITY
+        }
         if (uris.isEmpty() && text.isNullOrEmpty()) return
         setIntent(Intent())   // handled; don't handle it twice
-        Thread {
+        val wipesAtStart = wipes
+        incomingWorker.execute {   // one share at a time
             val items = JSONArray()
             var total = 0L
             for (uri in uris.take(MAX_INCOMING_FILES)) {
                 val name = cleanName(displayName(uri) ?: "shared-file")
-                val bytes = try {
+                val known = sizeOf(uri)
+                val bytes = if (known != null && known > MAX_INCOMING_BYTES - total) null else try {
                     contentResolver.openInputStream(uri)?.use { readAtMost(it, MAX_INCOMING_BYTES - total) }
                 } catch (e: Exception) { null }
                 if (bytes == null) {
@@ -412,12 +482,22 @@ class MainActivity : Activity() {
                 }
                 total += bytes.size
                 items.put(JSONObject().put("name", name).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                bytes.fill(0)
             }
             if (uris.isEmpty() && text != null) items.put(JSONObject().put("text", text))
             val json = items.toString()
-            runOnUiThread { if (pageReady) deliverIncoming(json) else pendingIncoming.add(json) }
-        }.start()
+            runOnUiThread {
+                if (wipes != wipesAtStart) return@runOnUiThread   // Tyst wiped meanwhile: drop it
+                if (pageReady) deliverIncoming(json) else pendingIncoming.add(json)
+            }
+        }
     }
+
+    private fun sizeOf(uri: Uri): Long? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
+        }
+    } catch (e: Exception) { null }
 
     private fun deliverIncoming(json: String) {
         web.evaluateJavascript("window.tystIncoming && window.tystIncoming($json)", null)
@@ -505,16 +585,26 @@ class MainActivity : Activity() {
                 callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
             }
             REQUEST_SAVE -> {
-                val save = pendingSave ?: return
-                pendingSave = null
                 val uri = data?.data
+                val save = pendingSave
+                if (save == null) {
+                    // Tyst wiped while the Save screen was open. That screen has already made an empty
+                    // file, named after what was being saved: remove it.
+                    if (resultCode == RESULT_OK && uri != null) {
+                        try { DocumentsContract.deleteDocument(contentResolver, uri) } catch (e: Exception) { }
+                    }
+                    return
+                }
+                pendingSave = null
                 if (resultCode != RESULT_OK || uri == null) {
+                    save.bytes.fill(0)
                     notifySaved(save.id, false)
                     return
                 }
                 // Write on a background thread so big files don't freeze the screen.
                 Thread {
                     val ok = writeTo(uri, save.bytes)
+                    save.bytes.fill(0)
                     runOnUiThread { notifySaved(save.id, ok) }
                 }.start()
             }
@@ -535,17 +625,19 @@ class MainActivity : Activity() {
 
     private fun notifySaved(id: String, ok: Boolean) {
         runOnUiThread {
-            web.evaluateJavascript("window.tystSaveDone && window.tystSaveDone(${JSONObject.quote(id)}, $ok)", null)
+            if (pageReady) web.evaluateJavascript("window.tystSaveDone && window.tystSaveDone(${JSONObject.quote(id)}, $ok)", null)
         }
     }
 
     override fun onDestroy() {
         filePickerCallback?.onReceiveValue(null)
         filePickerCallback = null
+        clearSecretClip(onlyIfExpired = false)
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
+        incomingWorker.shutdownNow()
         SharedFilesProvider.clear()
-        web.destroy()
+        if (!webGone) web.destroy()
         super.onDestroy()
     }
 
@@ -559,10 +651,13 @@ class MainActivity : Activity() {
         private const val REQUEST_SAVE = 2
         private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
         private const val MAX_INCOMING_FILES = 20
-        private const val MAX_INCOMING_BYTES = 100L * 1024 * 1024   // 100 MB in total per share
+        private const val MAX_INCOMING_BYTES = 50L * 1024 * 1024    // 50 MB in total per share: more doesn't fit through the bridge reliably
+        private const val MAX_OUT_BASE64 = 140 * 1024 * 1024          // about 100 MB of file, as base64 from the page
         private const val WIPE_AFTER_MS = 60_000L
         private const val CLEAR_CLIP_AFTER_MS = 60_000L
-        private const val STATE_STARTED = "tyst.started"
+        private const val STATE_REASON = "tyst.restart"
+        private const val CLIP_LABEL = "Tyst"
+        private const val SECRET_LABEL = "Tyst secret"
 
         /**
          * A file name without folder parts, odd characters or a leading dot, never empty. Direction controls
@@ -571,7 +666,7 @@ class MainActivity : Activity() {
         fun cleanName(name: String): String {
             val base = name.substringAfterLast('/').substringAfterLast('\\')
                 .replace(Regex("[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]"), "")
-                .replace(Regex("[\\u0000-\\u001f\"*:<>?|]"), "_").trim().trimStart('.').take(200)
+                .replace(Regex("[\\u0000-\\u001f\\u007f-\\u009f\"*:<>?|]"), "_").trim().trimStart('.').take(200)
             return base.ifEmpty { "tyst-file" }
         }
 

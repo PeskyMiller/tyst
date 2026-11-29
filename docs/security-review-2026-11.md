@@ -36,3 +36,27 @@ that must match its source exactly.
 - Android hides the clipboard from apps in the background, so a secret copied just before leaving Tyst stays
   on the clipboard until Tyst is opened again (Android 13+ also clears it by itself after an hour).
 - Debug builds can be inspected over USB. Only signed release builds are meant for everyday use.
+
+## Follow-up review (0.8.5)
+
+A second independent review covered everything since the first one: the 0.8.0 fixes themselves, and the
+changes in 0.8.1 to 0.8.4 ("Open with", big-file progress, the removed-key check, the clipboard bridge
+call). It found nothing critical or high. It confirmed by running them that the post-quantum key check,
+the age command quoting, the scrypt limit and the error handling hold, and that a damaged or cut-off file
+can never show partly decrypted content.
+
+| # | Severity | Finding | Fixed in 0.8.5 |
+|---|---|---|---|
+| M1 | Medium | When Android recreated Tyst, it handed over the original share or "Open with" again, so a file from before a restart came back (or a file that crashed Tyst crashed it again). | Shares are only handled on a fresh start. |
+| M2 | Medium | Android 14+ freezes apps in the background, so the one-minute timer and the screen-off message could wait until Tyst came back. | The page is hidden as Tyst leaves, and on return Tyst checks how long it was away (or whether the screen went off) and wipes before showing anything. If the screen is already off when Tyst leaves, it wipes at once. |
+| L1 | Low | A `user@` prefix in a content address could slip past the "not Tyst's own files" check. | Such addresses are refused. |
+| L2 | Low | A wipe could overwrite a shared file while the receiving app was still reading it. | Wiped files can't be opened again, and their bytes are overwritten once the last read finishes. |
+| L3 | Low | Clipboard clearing could miss its own secret, and removing a key read other apps' clipboard content. | Tyst labels its clips and recognises its secret by a hash; it looks inside a clip only when the label is its own. |
+| L4 | Low | A wipe while the Save screen was open left an empty file named after the plaintext. | Tyst deletes that file. Saved bytes are overwritten after writing. |
+| L5 | Low | 100 MB coming in didn't fit through the bridge reliably; sharing out had no limit. | 50 MB in (checked before reading where the size is known), 100 MB out for both save and share, one share at a time. |
+| L6 | Low | Files and encrypted text shared in replaced or joined work in progress without asking. | Tyst asks first. |
+| Info | Info | Smaller items. | More plaintext copies overwritten; results that arrive after a wipe are dropped; system setting changes (language, bold text, …) no longer restart Tyst; the restart note says whether Android closed Tyst or it ran out of memory; control characters removed from file names. |
+
+Known limits added by this review: Gradle's dependency checksums were recorded on first use (they are
+compared on every build, but weren't checked against signatures), and without `taskAffinity=""` task
+hijacking remains possible on older, unpatched Android versions.

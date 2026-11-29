@@ -66,7 +66,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const fresh = () => ({
   tab: "enc",
   overlay: null,          // null | "about" | "licenses" | "keyhelp"
-  sheet: null,            // null | { kind: "newkey" | "keyopts" | "encopts" | "sharedtext", ... }
+  sheet: null,            // null | { kind: "newkey" | "keyopts" | "encopts" | "removekey" | "incoming", ... }
   enc: { screen: "home", src: "file", files: [], text: "", method: "pass", pass: "", show: false, generated: false, recips: [], result: null, err: "" },
   dec: { screen: "home", src: "file", file: null, text: "", info: null, pass: "", show: false, ids: "", result: null, err: "", reveal: false },
   keys: [],
@@ -77,6 +77,7 @@ const fresh = () => ({
   notice: null,           // a message shown at the top of the main screens until dismissed
 });
 const S = fresh();
+let wipes = 0;   // goes up with every wipe, so work that finishes afterwards is dropped
 let keySeq = 0;
 
 /* ---------- native bridge (falls back to the browser for development) ---------- */
@@ -98,7 +99,11 @@ function saveFile(filename, data) {
   const a = h("a", { href: URL.createObjectURL(new Blob([bytes])), download: filename }); a.click(); return Promise.resolve(true);
 }
 const canShare = !!(N && N.share);
-function shareFile(filename, data) { try { return !!N.share(filename, toBase64(asBytes(data))); } catch { return false; } }
+function shareFile(filename, data) {
+  const bytes = asBytes(data);
+  if (bytes.length > MAX_BYTES) { snack("Too large to share (over 100 MB). Save it instead."); return false; }
+  try { return !!N.share(filename, toBase64(bytes)); } catch { return false; }
+}
 function shareText(text) { try { return !!N.shareText(text); } catch { return false; } }
 async function copyText(text, sensitive = false) {
   if (N) { try { return !!N.copy(text, !!sensitive); } catch { return false; } }
@@ -227,9 +232,10 @@ function zone(title, sub, onfiles, multiple) {
   return z;
 }
 // Removes right-to-left and other direction controls, which can disguise a file's real extension.
-const safeName = n => String(n).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") || "file";
+// Also removes control characters, which could hide terminal escape codes in a copied age command.
+const safeName = n => String(n).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") || "file";
 const asFile = f => ({ name: safeName(f.name), size: f.size, read: async () => { try { return new Uint8Array(await f.arrayBuffer()); } catch { throw new Error("Couldn't read " + f.name + ". Folders aren't supported: zip a folder first."); } } });
-const asBytesFile = (name, bytes) => ({ name: safeName(name), size: bytes.length, read: async () => bytes });
+const asBytesFile = (name, bytes) => ({ name: safeName(name), size: bytes.length, bytes, read: async () => bytes });
 function sessionList(kind, ready) {
   const items = S.hist[kind];
   if (!items.length) return null;
@@ -410,12 +416,13 @@ async function runEncrypt() {
   const work = beginWork("enc");
   const big = sources.reduce((a, s) => a + (s.size || 0), 0) >= BIG;
   busyStart(liveButton(), "Encrypting…", label(sources[0]), work.onCancel, big);
-  const t0 = performance.now(); const items = [];
+  const t0 = performance.now(); const items = [], read = [];
   try {
     for (const src of sources) {
       if (work.cancel) return;
       busySay(label(src));
       const data = src.text != null ? src.text : await src.read();
+      if (data instanceof Uint8Array) read.push(data);
       let armored;
       const counted = (done, total) => busySay(label(src).replace(/…$/, "") + ` · ${c.fmtBytes(done)} of ${c.fmtBytes(total)}`);
       try { armored = await Crypto.encrypt(data, opts, counted); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
@@ -430,6 +437,7 @@ async function runEncrypt() {
   }
   if (work.cancel) return;
   busyStop();
+  for (const b of read) b.fill(0);   // the plaintext isn't needed any more
   S.hist.enc.unshift(...items.slice().reverse());
   E.result = { items, summary, fresh: true };
   // Start the next file afresh: no passphrase, and no keys, so nothing is locked to someone by accident.
@@ -472,9 +480,10 @@ function encDone() {
 const LOCK_TEXT = { pass: "Locked with a passphrase", key: "Locked to a key", pq: "Locked to a post-quantum key", mixed: "Locked to keys · includes a classic key" };
 const keysFor = lock => S.keys.filter(k => lock === "mixed" || k.pq === (lock === "pq"));
 async function chooseDecFile(f) {
-  const D = S.dec; D.err = "";
+  const D = S.dec, w = wipes; D.err = "";
   try {
     const bytes = await f.read();
+    if (w !== wipes) return;
     const { lock, raw } = c.detectLock(bytes);
     D.file = { name: f.name, size: f.size, raw }; D.info = lock;
   } catch (e) { D.file = { name: f.name, size: f.size, raw: null }; D.info = null; D.err = e.message || String(e); }
@@ -557,7 +566,7 @@ async function runDecrypt(opts, quiet) {
   busyStart(liveButton(), "Decrypting…", what + "…", work.onCancel, D.file.raw.length >= BIG);
   const t0 = performance.now(); let out;
   try {
-    out = await Crypto.decrypt(D.file.raw.slice(), opts, (done, total) => busySay(`${what} · ${c.fmtBytes(done)} of ${c.fmtBytes(total)}`));
+    out = await Crypto.decrypt(D.file.raw, opts, (done, total) => busySay(`${what} · ${c.fmtBytes(done)} of ${c.fmtBytes(total)}`));
     if (work.cancel) return false;
     const rest = MIN_WORK() - (performance.now() - t0); if (rest > 0) await sleep(rest);
   } catch (e) {
@@ -668,7 +677,9 @@ function keysScreen() {
     nav());
 }
 async function makeKey(name, pq) {
+  const w = wipes;
   const k = await Crypto.newKey(pq);
+  if (w !== wipes) return;
   for (const other of S.keys) other.open = false;
   Object.assign(k, { n: ++keySeq, name: name || (keySeq === 1 ? "My key" : "Key " + keySeq), pq, created: new Date(), time: timeNow(), backedUp: false, showSecret: false, fresh: true, open: true });
   S.keys.unshift(k); S.sheet = null; S.tab = "keys"; render(); snack("Key made. Back up the secret key.");
@@ -710,11 +721,11 @@ function sheet() {
         close(); snack("Key removed");
       } }, "Remove"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
-  } else if (s.kind === "sharedtext") {
-    content = [h("h2", { class: "h" }, "Replace your text?"),
-      h("p", { class: "lead", style: "margin:0" }, "Another app shared text to Tyst, but there's already text waiting to be encrypted."),
-      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: () => { S.enc.text = s.text; S.enc.src = "text"; close(); } }, "Replace it"),
-      h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Keep my text")];
+  } else if (s.kind === "incoming") {
+    content = [h("h2", { class: "h" }, s.title),
+      h("p", { class: "lead", style: "margin:0" }, s.lead),
+      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: () => { S.sheet = null; s.apply(); render(); } }, s.yes),
+      h("button", { class: "btn", type: "button", style: "border:0", onclick: () => { if (s.discard) s.discard(); close(); } }, s.no)];
   } else if (s.kind === "encopts") {
     const it = s.it;
     content = [h("h2", { class: "h" }, it.isText ? "Text message" : it.name), h("div", { class: "menu" },
@@ -724,7 +735,7 @@ function sheet() {
       h("p", { class: "muted" }, it.cmd)];
   }
   return h("div", { class: "scrim", onclick: e => { if (e.target === e.currentTarget) close(); } },
-    h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": { newkey: "Make a key", sharedtext: "Replace your text?", removekey: "Remove key" }[s.kind] || "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
+    h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": ({ newkey: "Make a key", removekey: "Remove key", incoming: s.title })[s.kind] || "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
 }
 
 /* ---------- About and licenses ---------- */
@@ -824,8 +835,11 @@ window.tystBack = () => {
 };
 
 /* ---------- files shared to Tyst from other apps ---------- */
+// Something that would replace or add to work already in Tyst asks first.
+const ask = (title, lead, yes, no, apply, discard) => { S.sheet = { kind: "incoming", title, lead, yes, no, apply, discard }; };
 window.tystIncoming = list => {
   if (S.work) { snack("Finish or cancel first, then share again"); return; }
+  const w = wipes;
   const files = [], failed = []; let text = null;
   for (const x of list || []) {
     if (x.text != null) text = x.text;
@@ -835,34 +849,51 @@ window.tystIncoming = list => {
   S.overlay = null; S.sheet = null;
   (async () => {
     const checked = await Promise.all(files.map(async f => { const b = await f.read(); try { c.detectLock(b); return true; } catch { return false; } }));
+    if (w !== wipes) return;
+    const discard = () => { for (const f of files) f.bytes.fill(0); };
     if (files.length && checked.every(Boolean)) {
-      S.tab = "dec"; S.dec.screen = "home"; S.dec.src = "file"; await chooseDecFile(files[0]);
-      if (files.length > 1) snack("Opened the first of " + files.length + " files. Decrypt the others one at a time.");
+      S.tab = "dec"; S.dec.screen = "home"; S.dec.src = "file";
+      const open = async () => {
+        await chooseDecFile(files[0]);
+        if (files.length > 1) snack("Opened the first of " + files.length + " files. Decrypt the others one at a time.");
+      };
+      if (S.dec.file) { ask("Replace the file you're decrypting?", `${files[0].name} was opened in Tyst, but ${S.dec.file.name || "another file"} is already waiting to be decrypted.`, "Replace it", "Keep mine", open, discard); render(); }
+      else await open();
     } else if (files.length) {
-      S.tab = "enc"; S.enc.screen = "home"; S.enc.src = "file"; S.enc.files.push(...files); render();
-      snack(`Added ${plural(files.length, "file", "files")} to encrypt`);
+      S.tab = "enc"; S.enc.screen = "home"; S.enc.src = "file";
+      const add = () => { S.enc.files.push(...files); snack(`Added ${plural(files.length, "file", "files")} to encrypt`); };
+      if (S.enc.files.length) ask(`Add ${plural(files.length, "file", "files")}?`, `${plural(S.enc.files.length, "file is", "files are")} already waiting to be encrypted. Add ${files.length === 1 ? files[0].name : "these"} to them?`, "Add", "Don't add", add, discard);
+      else add();
+      render();
     } else if (text != null) {
-      if (/-----BEGIN AGE ENCRYPTED FILE-----/.test(text)) { S.tab = "dec"; S.dec.screen = "home"; S.dec.src = "text"; S.dec.text = text.trim(); }
-      else {
-        S.tab = "enc"; S.enc.screen = "home";
-        if (S.enc.text && S.enc.text !== text) S.sheet = { kind: "sharedtext", text };
-        else { S.enc.src = "text"; S.enc.text = text; }
+      if (/-----BEGIN AGE ENCRYPTED FILE-----/.test(text)) {
+        S.tab = "dec"; S.dec.screen = "home"; S.dec.src = "text";
+        const put = () => { S.dec.text = text.trim(); };
+        if (S.dec.text && S.dec.text.trim() !== text.trim()) ask("Replace the pasted text?", "Another app shared encrypted text to Tyst, but there's already encrypted text waiting to be decrypted.", "Replace it", "Keep mine", put);
+        else put();
+      } else {
+        S.tab = "enc"; S.enc.screen = "home"; S.enc.src = "text";
+        const put = () => { S.enc.text = text; };
+        if (S.enc.text && S.enc.text !== text) ask("Replace your text?", "Another app shared text to Tyst, but there's already text waiting to be encrypted.", "Replace it", "Keep my text", put);
+        else put();
       }
       render();
     }
-    if (failed.length) snack(`Couldn't open ${plural(failed.length, "file", "files")}: too large (over 100 MB) or unreadable`);
+    if (failed.length) snack(`Couldn't open ${plural(failed.length, "file", "files")}: too large (over 50 MB) or unreadable`);
   })();
 };
 
 /* ---------- wipe: called by the app when the phone locks, after a minute in the background, and on close ---------- */
 const WIPED = { locked: "Tyst wiped everything when the phone locked.", away: "Tyst wiped everything after a minute in the background." };
 window.tystWipe = reason => {
+  wipes++;
   if (S.work) { S.work.cancel = true; busyStop(); }
   Crypto.reset();
   forget(S.hist.enc); forget(S.hist.dec);
   if (S.dec.result) forget([S.dec.result]);
   if (S.enc.result) forget(S.enc.result.items);
   if (S.dec.file && S.dec.file.raw) S.dec.file.raw.fill(0);
+  for (const f of S.enc.files) if (f.bytes) f.bytes.fill(0);
   Object.assign(S, fresh(), { tab: S.tab });
   keySeq = 0;
   S.notice = WIPED[reason] || "Tyst wiped everything.";
@@ -870,7 +901,11 @@ window.tystWipe = reason => {
   render({ instant: true });
 };
 // Android closed Tyst in the background and it started again: say so, so missing results aren't a mystery.
-window.tystNotice = kind => { if (kind === "restarted") { S.notice = "Android closed Tyst in the background, so everything from before is gone."; render({ instant: true }); } };
+const RESTARTED = {
+  background: "Android closed Tyst in the background, so everything from before is gone.",
+  crashed: "Tyst ran out of memory and started again, so everything from before is gone. Try a smaller file.",
+};
+window.tystNotice = kind => { if (RESTARTED[kind]) { S.notice = RESTARTED[kind]; render({ instant: true }); } };
 
 /* ---------- keyboard: hide the navigation bar while typing ---------- */
 const isField = el => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["file", "radio"].includes(el.type)));

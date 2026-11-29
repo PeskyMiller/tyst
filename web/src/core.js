@@ -35,9 +35,14 @@ function piecesOf(bytes, onProgress) {
 }
 async function readAll(stream) {
   const parts = []; let n = 0; const r = stream.getReader();
-  for (;;) { const { done, value } = await r.read(); if (done) break; parts.push(value); n += value.length; }
+  try {
+    for (;;) { const { done, value } = await r.read(); if (done) break; parts.push(value); n += value.length; }
+  } catch (e) {
+    for (const p of parts) p.fill(0);   // pieces of a file that failed to decrypt: never used, so overwrite them
+    throw e;
+  }
   const out = new Uint8Array(n); let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
+  for (const p of parts) { out.set(p, o); o += p.length; p.fill(0); }
   return out;
 }
 const withProgress = (data, onProgress) => onProgress && data instanceof Uint8Array && data.length >= PROGRESS_FROM;
