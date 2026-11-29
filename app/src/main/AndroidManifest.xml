@@ -34,6 +34,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- "Open with Tyst", for example from the Files app. Android has no type for .age files and calls them
+                 generic binary data, so Tyst is offered for those, and for text files (.age.txt). An age file opens in
+                 Decrypt; anything else opens in Encrypt. Only content:// addresses, never raw file paths. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-age" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
             <!-- "Share to Tyst" from other apps: files or text to encrypt, or .age files to decrypt. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

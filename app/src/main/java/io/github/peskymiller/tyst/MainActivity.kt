@@ -51,7 +51,7 @@ import java.io.InputStream
  * from web/src with the official age library for JavaScript. This activity shows that page in Android's
  * built-in browser engine (WebView) and gives it the few phone features it needs:
  *
- *  - opening files with Android's file picker, and receiving files other apps share to Tyst,
+ *  - opening files with Android's file picker, receiving files other apps share to Tyst, and "Open with Tyst",
  *  - saving files with Android's "Save to" screen, and sharing them to other apps,
  *  - copying and pasting text, with secrets marked as sensitive so they stay hidden in clipboard previews,
  *  - Android's back gesture, which steps back through the page's screens,
@@ -376,6 +376,7 @@ class MainActivity : Activity() {
                 text = intent.getStringExtra(Intent.EXTRA_TEXT)
             }
             Intent.ACTION_SEND_MULTIPLE -> uris.addAll(streamListExtra(intent))
+            Intent.ACTION_VIEW -> intent.data?.let { uris.add(it) }   // "Open with Tyst"
             else -> return
         }
         // Only other apps' content:// files. A file:// address or Tyst's own provider would make Tyst
