@@ -19,6 +19,7 @@ import android.os.Looper
 import android.os.PersistableBundle
 import android.os.PowerManager
 import android.os.SystemClock
+import java.io.IOException
 import android.provider.DocumentsContract
 import android.util.Base64
 import android.view.View
@@ -64,7 +65,8 @@ import java.util.concurrent.Executors
  *  - opening Tyst's GitHub page in the browser (the only web address it knows).
  *
  * The page can't load anything from the internet: the app has no INTERNET permission, and every request
- * that isn't for the page itself is blocked below as well.
+ * that isn't for the page itself is blocked below as well. The one exception is files shared to Tyst, which
+ * the app itself serves to the page at one-time addresses (see serveIncoming); they never leave the phone.
  *
  * Nothing outlives the session. Tyst wipes everything (results, keys, shared files, its own clipboard
  * entries) when the screen turns off, after a minute in the background, and when you back out of it.
@@ -97,8 +99,9 @@ class MainActivity : Activity() {
     private val incomingWorker = Executors.newSingleThreadExecutor()
 
     // Files shared to Tyst, waiting for the page to fetch them: each under a random, one-time address.
-    private class Incoming(val uri: Uri, val limit: Long)
+    private class Incoming(val uri: Uri, val size: Long, val budget: java.util.concurrent.atomic.AtomicLong)
     private val incoming = ConcurrentHashMap<String, Incoming>()
+    private val openTransfers = java.util.Collections.newSetFromMap(ConcurrentHashMap<AtMost, Boolean>())
 
     // The last secret Tyst copied (as a hash), so it can take it off the clipboard again, and only that.
     private var secretClipHash: ByteArray? = null
@@ -189,7 +192,8 @@ class MainActivity : Activity() {
             // The page never navigates anywhere: stay on it. (The GitHub link goes through Bridge.openRepo.)
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
-            // Block every request that isn't for the page itself (belt and braces: there is no internet permission anyway).
+            // Block every request that isn't for the page itself or a shared file Tyst is handing it
+            // (belt and braces: there is no internet permission anyway).
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return blocked()
                 if (url.startsWith(INCOMING_URL)) return serveIncoming(url.removePrefix(INCOMING_URL))
@@ -287,6 +291,7 @@ class MainActivity : Activity() {
         SharedFilesProvider.clear()
         pendingIncoming.clear()
         incoming.clear()
+        openTransfers.toList().forEach { it.stop() }   // transfers still under way fail now
         pendingSave?.let { it.bytes.fill(0); notifySaved(it.id, false) }
         pendingSave = null
         filePickerCallback?.onReceiveValue(null)
@@ -478,36 +483,51 @@ class MainActivity : Activity() {
             // The page fetches each file as raw bytes from a one-time address (see serveIncoming), which is
             // far lighter than pushing it through as text: the file is never copied here.
             val items = JSONArray()
+            val tokens = mutableListOf<String>()
+            val budget = java.util.concurrent.atomic.AtomicLong(MAX_INCOMING_BYTES)   // shared by all files of this share
             var total = 0L
             for (uri in uris.take(MAX_INCOMING_FILES)) {
                 val name = cleanName(displayName(uri) ?: "shared-file")
-                val known = sizeOf(uri)
-                if (known != null && known > MAX_INCOMING_BYTES - total) {
-                    items.put(JSONObject().put("name", name).put("error", "too large"))
-                    continue
+                val size = sizeOf(uri)
+                when {
+                    // Without a size, Tyst couldn't tell a complete file from one cut short, so it doesn't take it.
+                    size == null -> items.put(JSONObject().put("name", name).put("error", "no size"))
+                    size > MAX_INCOMING_BYTES - total -> items.put(JSONObject().put("name", name).put("error", "too large"))
+                    else -> {
+                        val token = newToken()
+                        incoming[token] = Incoming(uri, size, budget)
+                        tokens += token
+                        total += size
+                        items.put(JSONObject().put("name", name).put("url", INCOMING_URL + token).put("size", size))
+                    }
                 }
-                val token = newToken()
-                incoming[token] = Incoming(uri, MAX_INCOMING_BYTES - total)
-                total += known ?: 0
-                items.put(JSONObject().put("name", name).put("url", INCOMING_URL + token).put("size", known ?: -1))
             }
             if (uris.isEmpty() && text != null) {
-                if (text.length > MAX_INCOMING_TEXT) items.put(JSONObject().put("name", "shared text").put("error", "too large"))
+                if (text.length > MAX_INCOMING_TEXT) items.put(JSONObject().put("name", "shared text").put("error", "text too large"))
                 else items.put(JSONObject().put("text", text))
             }
             val json = items.toString()
             runOnUiThread {
-                if (wipes != wipesAtStart) return@runOnUiThread   // Tyst wiped meanwhile: drop it
+                if (wipes != wipesAtStart) { tokens.forEach { incoming.remove(it) }; return@runOnUiThread }   // Tyst wiped meanwhile: drop it
                 if (pageReady) deliverIncoming(json) else pendingIncoming.add(json)
             }
         }
     }
 
-    private fun sizeOf(uri: Uri): Long? = try {
-        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
-            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
-        }
-    } catch (e: Exception) { null }
+    /** The file's size in bytes, from the sharing app or from the file itself; null if neither says. */
+    private fun sizeOf(uri: Uri): Long? {
+        val reported = try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+                if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
+            }
+        } catch (e: Exception) { null }
+        if (reported != null && reported >= 0) return reported
+        return try {
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.length.takeIf { it >= 0 } ?: afd.parcelFileDescriptor.statSize.takeIf { it >= 0 }
+            }
+        } catch (e: Exception) { null }
+    }
 
     private fun deliverIncoming(json: String) {
         web.evaluateJavascript("window.tystIncoming && window.tystIncoming($json)", null)
@@ -541,20 +561,45 @@ class MainActivity : Activity() {
     private fun serveIncoming(token: String): WebResourceResponse {
         val item = incoming.remove(token) ?: return blocked()
         val input = try { contentResolver.openInputStream(item.uri) } catch (e: Exception) { null } ?: return blocked()
+        // The page only accepts what it can read, and it's the only page there is, so "*" opens nothing.
         val headers = mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store")
-        return WebResourceResponse("application/octet-stream", null, 200, "OK", headers, AtMost(input, item.limit))
+        val stream = AtMost(input, item.size, item.budget) { openTransfers.remove(it) }
+        openTransfers += stream
+        return WebResourceResponse("application/octet-stream", null, 200, "OK", headers, stream)
     }
 
-    /** Fails the read once more than [limit] bytes have come through. */
-    private class AtMost(private val input: InputStream, private val limit: Long) : InputStream() {
+    /**
+     * Streams exactly [expected] bytes. Any difference (cut short, or longer), going over the share's [budget],
+     * or a wipe ([stop]) fails the read, and WebView then fails the page's fetch, so a partial file is never used.
+     * Everything is reported as an IOException: WebView turns anything else into a crash of the whole app.
+     * available() stays 0 on purpose: WebView would take it as the file's length.
+     */
+    private class AtMost(
+        private val input: InputStream,
+        private val expected: Long,
+        private val budget: java.util.concurrent.atomic.AtomicLong,
+        private val onClose: (AtMost) -> Unit,
+    ) : InputStream() {
         private var count = 0L
-        private fun counted(n: Int): Int {
-            if (n > 0) { count += n; if (count > limit) throw java.io.IOException("too large") }
+        @Volatile private var stopped = false
+
+        fun stop() { stopped = true; try { input.close() } catch (e: Exception) { } }
+
+        private fun checked(read: () -> Int, isSingleByte: Boolean): Int {
+            if (stopped) throw IOException("wiped")
+            val n = try { read() } catch (e: IOException) { throw e } catch (e: RuntimeException) { throw IOException(e) }
+            if (n < 0) {
+                if (count != expected) throw IOException("cut short")
+                return n
+            }
+            val got = if (isSingleByte) 1L else n.toLong()
+            count += got
+            if (count > expected || budget.addAndGet(-got) < 0) throw IOException("too large")
             return n
         }
-        override fun read(): Int { val b = input.read(); if (b >= 0) counted(1); return b }
-        override fun read(b: ByteArray, off: Int, len: Int): Int = counted(input.read(b, off, len))
-        override fun close() = input.close()
+        override fun read(): Int = checked({ input.read() }, true)
+        override fun read(b: ByteArray, off: Int, len: Int): Int = checked({ input.read(b, off, len) }, false)
+        override fun close() { try { input.close() } finally { onClose(this) } }
     }
 
     // ---- Back gesture ----
@@ -659,6 +704,8 @@ class MainActivity : Activity() {
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
         incomingWorker.shutdownNow()
+        incoming.clear()
+        openTransfers.toList().forEach { it.stop() }
         SharedFilesProvider.clear()
         if (!webGone) web.destroy()
         super.onDestroy()

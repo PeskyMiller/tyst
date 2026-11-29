@@ -486,6 +486,7 @@ const LOCK_TEXT = { pass: "Locked with a passphrase", key: "Locked to a key", pq
 const keysFor = lock => S.keys.filter(k => lock === "mixed" || k.pq === (lock === "pq"));
 async function chooseDecFile(f) {
   const D = S.dec, w = wipes; D.err = "";
+  if (tooBig(f.size)) { D.file = { name: f.name, size: f.size, raw: null }; D.info = null; render(); return; }   // don't even read it
   try {
     const bytes = await f.read();
     if (w !== wipes) return;
@@ -843,28 +844,40 @@ window.tystBack = () => {
 /* ---------- files shared to Tyst from other apps ---------- */
 // Something that would replace or add to work already in Tyst asks first.
 const ask = (title, lead, yes, no, apply, discard) => { S.sheet = { kind: "incoming", title, lead, yes, no, apply, discard }; };
+let receiving = null;   // the AbortController of a share being received, so a wipe can stop it
 window.tystIncoming = list => {
   if (S.work) { snack("Finish or cancel first, then share again"); return; }
-  const w = wipes;
-  const files = [], failed = []; let text = null;
+  if (receiving) { snack("Still receiving the last share. Try again in a moment."); return; }
+  const w = wipes, abort = new AbortController();
+  receiving = abort;
+  const files = [], failed = [], noSize = []; let text = null, textTooBig = false;
   S.overlay = null; S.sheet = null;
   (async () => {
+    const big = (list || []).some(x => x.size >= BIG);
+    if (big) snack("Receiving the shared file…");
     for (const x of list || []) {
+      if (w !== wipes) break;
       if (x.text != null) { text = x.text; continue; }
+      if (x.error === "no size") { noSize.push(x.name); continue; }
+      if (x.error === "text too large") { textTooBig = true; continue; }
       if (!x.url) { failed.push(x.name); continue; }
       try {
-        // The app hands the file over at a one-time private address, as raw bytes.
-        const r = await fetch(x.url);
+        // The app hands the file over at a one-time private address, as raw bytes. It fails the transfer
+        // if the file isn't exactly the size it said, so a file cut short never gets this far.
+        const r = await fetch(x.url, { signal: abort.signal });
         if (!r.ok) throw new Error();
         const bytes = new Uint8Array(await r.arrayBuffer());
-        if (x.size >= 0 && bytes.length !== x.size) { bytes.fill(0); throw new Error(); }   // cut short: never use part of a file
+        if (bytes.length !== x.size) { bytes.fill(0); throw new Error(); }   // checked here too
         files.push(asBytesFile(x.name, bytes));
       } catch { failed.push(x.name); }
     }
-    if (w !== wipes) { for (const f of files) f.bytes.fill(0); return; }
+    receiving = null;
+    const discardAll = () => { for (const f of files) f.bytes.fill(0); };
+    if (w !== wipes) { discardAll(); return; }
+    // Something started while the file was arriving: don't drop it into the middle of that.
+    if (S.work) { discardAll(); snack("Finish or cancel first, then share again"); return; }
     const checked = await Promise.all(files.map(async f => { const b = await f.read(); try { c.detectLock(b); return true; } catch { return false; } }));
-    if (w !== wipes) return;
-    const discard = () => { for (const f of files) f.bytes.fill(0); };
+    const discard = discardAll;
     if (files.length && checked.every(Boolean)) {
       S.tab = "dec"; S.dec.screen = "home"; S.dec.src = "file";
       const open = async () => {
@@ -893,7 +906,9 @@ window.tystIncoming = list => {
       }
       render();
     }
-    if (failed.length) snack(`Couldn't open ${plural(failed.length, "file", "files")}: too large (over 100 MB) or unreadable`);
+    if (noSize.length) snack(`${noSize.length === 1 ? noSize[0] : plural(noSize.length, "file", "files")}: the app that shared it didn't say how big it is, so Tyst can't check it arrives complete. Save it first, then open it from Files.`);
+    else if (textTooBig) snack("The shared text is too long (over 1 MB). Save it as a file and share that instead.");
+    else if (failed.length) snack(`Couldn't open ${plural(failed.length, "file", "files")}: too large (over 100 MB) or unreadable`);
   })();
 };
 
@@ -901,6 +916,7 @@ window.tystIncoming = list => {
 const WIPED = { locked: "when the phone locked.", away: "after a minute in the background." };
 window.tystWipe = reason => {
   wipes++;
+  if (receiving) { receiving.abort(); receiving = null; }
   if (S.work) { S.work.cancel = true; busyStop(); }
   Crypto.reset();
   forget(S.hist.enc); forget(S.hist.dec);

@@ -53,7 +53,7 @@ can never show partly decrypted content.
 | L2 | Low | A wipe could overwrite a shared file while the receiving app was still reading it. | Wiped files can't be opened again, and their bytes are overwritten once the last read finishes. |
 | L3 | Low | Clipboard clearing could miss its own secret, and removing a key read other apps' clipboard content. | Tyst labels its clips and recognises its secret by a hash; it looks inside a clip only when the label is its own. |
 | L4 | Low | A wipe while the Save screen was open left an empty file named after the plaintext. | Tyst deletes that file. Saved bytes are overwritten after writing. |
-| L5 | Low | 100 MB coming in didn't fit through the bridge reliably; sharing out had no limit. | 50 MB in (checked before reading where the size is known), 100 MB out for both save and share, one share at a time. |
+| L5 | Low | 100 MB coming in didn't fit through the bridge reliably; sharing out had no limit. | 50 MB in, 100 MB out for both save and share, one share at a time. (0.8.7 raised the limit in to 100 MB with a new way of passing files; see below.) |
 | L6 | Low | Files and encrypted text shared in replaced or joined work in progress without asking. | Tyst asks first. |
 | Info | Info | Smaller items. | More plaintext copies overwritten; results that arrive after a wipe are dropped; system setting changes (language, bold text, …) no longer restart Tyst; the restart note says whether Android closed Tyst or it ran out of memory; control characters removed from file names. |
 
@@ -69,6 +69,21 @@ copies in memory and limited them to 50 MB. Now the app gives each file a random
 and the page fetches it as raw bytes. The app answers that request itself, streaming from the app that
 shared the file; the request never leaves the phone, and Tyst still has no internet permission. Each address
 works once and is forgotten on wipe. The page's Content-Security-Policy allows a fetch to that one path and
-nothing else, and a file that arrives shorter than its stated size is thrown away rather than used in part.
+nothing else.
 Files of up to 100 MB can now come in, the same as can go out, and Tyst warns before encrypting or decrypting
 anything that would come out too large to save.
+
+### Review of 0.8.7, fixed in 0.8.8
+
+A third independent review looked only at this change and found nothing high. It confirmed that only Tyst's
+own page can reach those addresses, that the responses are never cached, and that the policy change opens
+nothing beyond the one path.
+
+| # | Severity | Finding | Fixed in 0.8.8 |
+|---|---|---|---|
+| 1 | Medium | If the sharing app didn't report a file's size and stopped sending early, a file cut short could be accepted as complete. | Tyst needs a size, from the sharing app or the file itself, and refuses the file otherwise (with a note to save it and open it from Files). The app side fails the transfer unless exactly that many bytes arrive, and the page checks again. |
+| 2 | Medium-low | A file still arriving could land in the middle of an encryption or decryption you had started meanwhile. | Arrivals are dropped (with a note) if something started meanwhile, and a second share waits until the first has arrived. |
+| 3 | Low | Files of unknown or negative size slipped past the 100 MB total. | One shared budget per share, counted on the bytes that actually arrive. |
+| 4 | Low | A wipe didn't stop a transfer already under way. | A wipe stops it on both sides. |
+| 5 | Low | An unusual error from the sharing app could crash Tyst. | Reported as a failed transfer instead. |
+| 6 | Low | Unused addresses could stay in memory until the next wipe; stale comments. | Cleared; comments and this document corrected. |

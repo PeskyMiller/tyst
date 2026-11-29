@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Defence in depth: the page may run only its own inline code, load nothing, and send nothing anywhere. Its one
-     fetch is for files shared to Tyst, which the app serves itself from a reserved address that never goes online. -->
+<!-- Defence in depth: the page may run only its own inline code and load nothing from anywhere, with one
+     exception: it fetches files shared to Tyst from the app itself, at a reserved address that never goes online. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; font-src data:; img-src blob:; connect-src https://appassets.androidplatform.net/tyst-shared/; base-uri 'none'; form-action 'none'">
 <title>Tyst</title>
 <style>
