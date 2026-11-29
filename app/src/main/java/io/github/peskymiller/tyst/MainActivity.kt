@@ -276,6 +276,20 @@ class MainActivity : Activity() {
             return true
         }
 
+        /** Takes [text] off the clipboard if the clipboard still holds exactly that (used when a key is removed). */
+        @JavascriptInterface
+        fun forgetCopied(text: String) {
+            runOnUiThread {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = try { clipboard.primaryClip } catch (e: SecurityException) { null } ?: return@runOnUiThread
+                if (clip.itemCount == 0 || clip.getItemAt(0).text?.toString() != text) return@runOnUiThread
+                if (Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip()
+                else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                secretClipStamp = null
+                handler.removeCallbacks(clearClipLater)
+            }
+        }
+
         @JavascriptInterface
         fun paste(): String {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

@@ -70,6 +70,7 @@ const fresh = () => ({
   enc: { screen: "home", src: "file", files: [], text: "", method: "pass", pass: "", show: false, generated: false, recips: [], result: null, err: "" },
   dec: { screen: "home", src: "file", file: null, text: "", info: null, pass: "", show: false, ids: "", result: null, err: "", reveal: false },
   keys: [],
+  removed: [],            // { pub, name, backedUp } of keys removed this session, to catch their public keys
   hist: { enc: [], dec: [] },
   histOpen: { enc: null, dec: null },   // null = automatic: open only when nothing is ready
   work: null,             // { kind, cancel, onCancel } while encrypting or decrypting
@@ -103,6 +104,8 @@ async function copyText(text, sensitive = false) {
   if (N) { try { return !!N.copy(text, !!sensitive); } catch { return false; } }
   try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
 }
+// Takes text off the clipboard if it's still exactly what Tyst put there.
+function forgetCopied(...texts) { try { if (N && N.forgetCopied) for (const t of texts) N.forgetCopied(t); } catch {} }
 async function pasteText() {
   if (N && N.paste) { try { return N.paste() || ""; } catch { return ""; } }
   try { return await navigator.clipboard.readText(); } catch { return ""; }
@@ -138,7 +141,7 @@ const Crypto = (() => {
 
 /* ---------- snackbar ---------- */
 let snackTimer;
-function placeSnack() { const el = $("#snack"); el.classList.toggle("low", !!document.querySelector("#app .nav") && !!document.querySelector("#app .bottom")); el.classList.toggle("overfab", !!document.querySelector("#app .fab")); }
+function placeSnack() { $("#snack").classList.toggle("low", !!document.querySelector("#app .nav") && !!document.querySelector("#app .bottom")); }
 function snack(msg) {
   const el = $("#snack"); el.textContent = msg; el.classList.add("show"); placeSnack();
   clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), 3000);
@@ -355,6 +358,10 @@ function encLock() {
       const r = c.checkRecipient(key);
       if (r.error) { E.err = r.error; render(); return; }
       if (has(r.key)) return;
+      // The public key of a key removed this session: its secret key may be gone for good.
+      const gone = S.removed.find(x => x.pub === r.key);
+      if (gone && !gone.backedUp) { E.err = `This is the public key of ${gone.name}, which you removed. Its secret key wasn't backed up, so nobody could open the file.`; render(); return; }
+      if (gone) snack(`You removed ${gone.name} from Tyst. You'll need its backed-up secret key to open the file.`);
       if (E.recips.length && E.recips[0].pq !== r.pq) { E.err = "Post-quantum and classic keys can't be mixed in one file."; render(); return; }
       E.recips.push({ ...r, label }); E.err = ""; render();
     };
@@ -656,10 +663,9 @@ function keysScreen() {
   if (!S.keys.length) return keyIntro(false);
   const help = h("button", { class: "ib", type: "button", "aria-label": "How keys work", onclick: () => { S.overlay = "keyhelp"; render(); } }, icon("help"));
   return h("div", { class: "screen" }, appBar("Your keys", { action: help }),
-    h("div", { class: "wrapfab" },
-      h("main", { class: "body" }, noticeBar(), S.keys.map(keyCard),
-        h("p", { class: "muted" }, (S.keys.length > 1 ? "Tap a key to open or close it. " : "") + "When you decrypt a file locked to one of these keys, Tyst picks the key for you.")),
-      h("button", { class: "fab", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, icon("plus"), "New key")),
+    h("main", { class: "body" }, noticeBar(), S.keys.map(keyCard),
+      h("p", { class: "muted" }, (S.keys.length > 1 ? "Tap a key to open or close it. " : "") + "When you decrypt a file locked to one of these keys, Tyst picks the key for you.")),
+    bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "New key")),
     nav());
 }
 async function makeKey(name, pq) {
@@ -699,7 +705,10 @@ function sheet() {
         ? "You've backed up its secret key, so you can add it back by pasting it when you decrypt."
         : "Its secret key isn't backed up. Files locked to this key can't be opened once it's removed."),
       h("button", { class: "btn fill danger", type: "button", style: "min-height:54px", onclick: () => {
-        S.keys = S.keys.filter(x => x !== k); S.enc.recips = S.enc.recips.filter(r => r.key !== k.pub); close(); snack("Key removed");
+        S.keys = S.keys.filter(x => x !== k); S.enc.recips = S.enc.recips.filter(r => r.key !== k.pub);
+        S.removed.push({ pub: k.pub, name: k.name, backedUp: k.backedUp });
+        forgetCopied(k.id, k.pub);
+        close(); snack("Key removed");
       } }, "Remove"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
   } else if (s.kind === "sharedtext") {
