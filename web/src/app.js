@@ -635,7 +635,8 @@ function keyIntro(asHelp) {
         h("li", {}, h("span", { class: "num" }, "2"), h("span", {}, h("b", {}, "Share the public key"), h("span", {}, "Send it to anyone who wants to send you a file. It can only lock, never unlock, so it's safe to share."))),
         h("li", {}, h("span", { class: "num" }, "3"), h("span", {}, h("b", {}, "Open what they send"), h("span", {}, "Open their .age file in Decrypt. Your secret key unlocks it, and only yours can.")))),
       h("div", { class: "note" }, icon("info", true), h("span", {}, "Only locking your own files? You don't need a key. Use a passphrase in Encrypt."))),
-    asHelp ? null : bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "Make my key")),
+    asHelp ? null : bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "Make my key"),
+      h("button", { class: "btn", type: "button", style: "border:0;margin-top:4px;min-height:44px", onclick: () => { S.sheet = { kind: "addkey" }; render(); } }, "I already have a key")),
     asHelp ? null : nav());
 }
 function keyCard(k) {
@@ -650,7 +651,7 @@ function keyCard(k) {
   const toggle = () => { k.open = !k.open; card.classList.toggle("open", k.open); head.setAttribute("aria-expanded", String(k.open)); };
   const head = h("button", { class: "kh", type: "button", "aria-expanded": String(!!k.open), onclick: toggle },
     h("div", { class: "rt" }, h("div", { class: "n", style: "font-size:17px;color:var(--hi);font-weight:600" }, k.name),
-      h("div", { class: "d" }, (k.pq ? "Post-quantum" : "Classic") + " · made " + k.time)),
+      h("div", { class: "d" }, (k.pq ? "Post-quantum" : "Classic") + (k.added ? " · added " : " · made ") + k.time)),
     k.backedUp ? h("span", { class: "tag" }, icon("check", true), "Backed up") : h("span", { class: "tag warn" }, icon("warn", true), "Not backed up"),
     h("span", { class: "chev" }, icon("chev")));
   card.append(head, h("div", { class: "acc" }, h("div", {},
@@ -707,6 +708,33 @@ function sheet() {
         opt("pq", "Strongest", "Recommended", "Post-quantum. Senders need Tyst or a recent version of age (1.3+).", true),
         opt("classic", "Most compatible", null, "Classic. Works with every version of age.")),
       h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: () => makeKey(name.value.trim(), document.querySelector('input[name="kt"]:checked').value === "pq") }, "Make key"),
+      h("button", { class: "btn", type: "button", onclick: () => { S.sheet = { kind: "addkey" }; render(); } }, icon("key", true), "I already have a key"),
+      h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
+  } else if (s.kind === "addkey") {
+    const name = h("input", { id: "addname", type: "text", value: S.keys.length ? "Key " + (keySeq + 1) : "My key", autocapitalize: "words" });
+    let secret = "", show = false;
+    const err = h("p", { class: "err", role: "alert" });
+    const field = () => passField("addsecret", secret, show, v => { secret = v; err.textContent = ""; }, () => { show = !show; const f = field(); $("#addsecret").closest(".field").replaceWith(f); $("#addsecret").focus(); }, "Secret key");
+    content = [h("h2", { class: "h" }, "Add a key you have"),
+      h("p", { class: "lead", style: "margin:0" }, "Paste the secret key from your password manager. Tyst works out its public key, and forgets both when it wipes, like any key."),
+      field(),
+      h("div", { class: "chips" }, h("button", { class: "chip", type: "button", onclick: async () => {
+        const t = await pasteText(); if (!t) { snack("The clipboard is empty"); return; }
+        secret = t; err.textContent = ""; const f = field(); $("#addsecret").closest(".field").replaceWith(f);
+      } }, icon("paste", true), "Paste")),
+      h("div", {}, h("div", { class: "field" }, h("label", { for: "addname" }, "Name"), name), h("div", { class: "support" }, "Only shown in Tyst, to tell your keys apart.")),
+      err,
+      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: async () => {
+        const w = wipes;
+        const r = await c.keyFromSecret(secret);
+        if (w !== wipes) return;
+        if (r.error) { err.textContent = r.error; return; }
+        if (S.keys.some(k => k.id === r.id)) { err.textContent = "That key is already in Tyst."; return; }
+        for (const other of S.keys) other.open = false;
+        S.removed = S.removed.filter(x => x.pub !== r.pub);
+        S.keys.unshift(Object.assign(r, { n: ++keySeq, name: name.value.trim() || (keySeq === 1 ? "My key" : "Key " + keySeq), created: new Date(), time: timeNow(), added: true, backedUp: true, showSecret: false, fresh: true, open: true }));
+        S.sheet = null; S.notice = null; S.tab = "keys"; render(); snack("Key added. Its public key is ready to share.");
+      } }, "Add key"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
   } else if (s.kind === "keyopts") {
     const k = s.k;
@@ -742,7 +770,7 @@ function sheet() {
       h("p", { class: "muted" }, it.cmd)];
   }
   return h("div", { class: "scrim", onclick: e => { if (e.target === e.currentTarget) close(); } },
-    h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": ({ newkey: "Make a key", removekey: "Remove key", incoming: s.title })[s.kind] || "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
+    h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": ({ newkey: "Make a key", addkey: "Add a key you have", removekey: "Remove key", incoming: s.title })[s.kind] || "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
 }
 
 /* ---------- About and licenses ---------- */

@@ -16,6 +16,9 @@ const RECIPIENT_KINDS = [["age1tagpq1", true], ["age1pq1", true], ["age1tag1", f
 // Checks one public key. Returns { key, pq } or { error } with a message for people.
 export function checkRecipient(input) {
   const r = (input || "").trim();
+  // The easy slip: pasting the secret half where the public half belongs. Say so plainly.
+  if (/^AGE-SECRET-KEY-/i.test(r)) return { secret: true, error: "That's a secret key. Never share it: anyone who has it can open your files. To use it yourself, add it under Keys › Add a key you have." };
+  if (/^AGE-PLUGIN-/i.test(r)) return { error: "That's a plugin key, not a public key. Use the age1… public key." };
   if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
   const kind = RECIPIENT_KINDS.find(([prefix]) => r.toLowerCase().startsWith(prefix));
   if (!kind) return { error: "That isn't a public key. Public keys start with age1." };
@@ -136,6 +139,16 @@ export async function decryptAny(input, opts, onProgress) {
 
 // Armored text back to the binary age format (what the age command writes by default).
 export function dearmor(text) { return age.armor.decode(text); }
+
+// A secret key you already have: checks it and works out its public key. Returns { id, pub, pq } or { error }.
+export async function keyFromSecret(text) {
+  const ids = parseIdentities(text || "");
+  if (/AGE-PLUGIN-/i.test(text || "") && !ids.length) return { error: "Plugin keys (AGE-PLUGIN-…) aren't supported. Use an AGE-SECRET-KEY-… key." };
+  if (!ids.length) return { error: "That isn't a secret key. It starts with AGE-SECRET-KEY-." };
+  if (ids.length > 1) return { error: "That's more than one secret key. Add them one at a time." };
+  try { return { id: ids[0], pub: await age.identityToRecipient(ids[0]), pq: ids[0].startsWith("AGE-SECRET-KEY-PQ-") }; }
+  catch { return { error: "That secret key isn't valid. Check that you copied all of it." }; }
+}
 
 export async function newKey(pq) {
   const id = pq ? await age.generateHybridIdentity() : await age.generateX25519Identity();

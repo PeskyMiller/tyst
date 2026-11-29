@@ -143,3 +143,17 @@ test("obvious passphrases are flagged", () => {
   for (const p of ["password", "Password1!", "aaaaaaaa", "12345678", "qwerty123", "lösenord2024"]) assert.equal(c.passHint(p).level, "bad", p);
   assert.notEqual(c.passHint("correct horse battery staple").level, "bad");
 });
+
+test("a secret key you have gives back its public key, and is refused where a public key goes", async () => {
+  for (const pq of [false, true]) {
+    const k = await c.newKey(pq);
+    const r = await c.keyFromSecret("# a note\n" + k.id + "\n");
+    assert.equal(r.pub, k.pub); assert.equal(r.pq, pq);
+    assert.equal(c.checkRecipient(k.id).secret, true);
+    assert.match(c.checkRecipient(k.id).error, /secret key/);
+  }
+  assert.match((await c.keyFromSecret("age1abc")).error, /isn't a secret key/);
+  const a = await c.newKey(false), b = await c.newKey(false);
+  assert.match((await c.keyFromSecret(a.id + "\n" + b.id)).error, /more than one/);
+  assert.match((await c.keyFromSecret("AGE-SECRET-KEY-1QQQQ")).error, /isn't valid/);
+});
