@@ -108,6 +108,7 @@ button.row:hover .rt{color:var(--hi)}
 .acc>div{overflow:hidden}
 .card.open .acc{grid-template-rows:1fr}
 .card.open .kh .tag{display:none}
+.kh .tag{margin-top:8px}
 .mono{font-size:13px;color:var(--hi);background:var(--bar);border:1px solid var(--hair);border-radius:4px;padding:8px 10px;overflow-wrap:anywhere}
 .mono.sec{color:var(--red);border-color:rgba(255,95,86,.5)}
 .done{display:flex;align-items:center;gap:14px}
@@ -208,6 +209,7 @@ a.lnk{color:var(--hi)}
 @keyframes pushOut{to{transform:translateX(100%)}}
 @keyframes fadeIn{from{opacity:0;transform:translateY(6px)}}
 @keyframes fadeOut{to{opacity:0}}
+.card.arrive{animation:fadeIn .45s var(--ease) both}
 .scrim{animation:fadeIn .35s ease-out both}
 .scrim .sheet{animation:sheetUp .48s var(--ease) both}
 .scrim.closing{animation:fadeOut .3s ease-in .05s both}

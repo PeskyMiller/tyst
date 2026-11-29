@@ -648,17 +648,19 @@ function keyIntro(asHelp) {
 function keyCard(k) {
   const pubShort = k.pub.slice(0, k.pq ? 16 : 14) + "…" + k.pub.slice(-10);
   const pubEl = h("div", { class: "mono" }, pubShort);
-  if (k.fresh) { k.fresh = false; requestAnimationFrame(() => scramble(pubEl, pubShort, 750)); }
+  const fresh = k.fresh; k.fresh = false;
   const backup = async how => {
     const ok = how === "copy" ? await copyText(k.id, true) : await saveFile((k.name || "key").replace(/[^\w.-]+/g, "-").toLowerCase() + ".txt", c.keyFile(k, k.created));
     if (ok) { k.backedUp = true; snack(how === "copy" ? "Secret key copied. Paste it into your password manager." : "Key file saved. Keep it out of folders that sync to the cloud."); render(); } else snack(how === "copy" ? "Copying is blocked here" : "Not saved");
   };
   const card = h("div", { class: "card" + (k.open ? " open" : "") });
   const toggle = () => { k.open = !k.open; card.classList.toggle("open", k.open); head.setAttribute("aria-expanded", String(k.open)); };
+  const nameEl = h("div", { class: "n", style: "font-size:17px;color:var(--hi);font-weight:600" }, k.name);
+  if (fresh) { card.classList.add("arrive"); decodeIn([[nameEl, k.name]]); }
   const head = h("button", { class: "kh", type: "button", "aria-expanded": String(!!k.open), onclick: toggle },
-    h("div", { class: "rt" }, h("div", { class: "n", style: "font-size:17px;color:var(--hi);font-weight:600" }, k.name),
-      h("div", { class: "d" }, (k.pq ? "Post-quantum" : "Classic") + (k.added ? " · added " : " · made ") + k.time)),
-    k.backedUp ? h("span", { class: "tag" }, icon("check", true), "Backed up") : h("span", { class: "tag warn" }, icon("warn", true), "Not backed up"),
+    h("div", { class: "rt" }, nameEl,
+      h("div", { class: "d" }, (k.pq ? "Post-quantum" : "Classic") + (k.added ? " · added " : " · made ") + k.time),
+      k.backedUp ? h("span", { class: "tag" }, icon("check", true), "Backed up") : h("span", { class: "tag warn" }, icon("warn", true), "Not backed up")),
     h("span", { class: "chev" }, icon("chev")));
   card.append(head, h("div", { class: "acc" }, h("div", {},
     h("div", { class: "pad", style: "padding-top:4px" },
@@ -690,13 +692,30 @@ function keysScreen() {
     bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "New key"), haveKeyBtn()),
     nav());
 }
-async function makeKey(name, pq) {
+// A new key goes in at the top, closed; its card shows whether it still needs backing up.
+function placeKey(k, name, extra) {
+  Object.assign(k, { n: ++keySeq, created: new Date(), time: timeNow(), showSecret: false, fresh: true, open: false }, extra);
+  k.name = name || (keySeq === 1 ? "My key" : "Key " + keySeq);
+  S.keys.unshift(k); S.sheet = null; S.notice = null; S.tab = "keys"; render();
+}
+// The button decodes while the work runs, as Encrypt and Decrypt do, for at least MIN_WORK.
+async function whileWorking(btn, plain, work) {
+  const label = btn.textContent;
+  busyStart(btn, plain, plain, () => {});
+  const t0 = performance.now();
+  try { return await work(); }
+  finally {
+    const rest = MIN_WORK() - (performance.now() - t0); if (rest > 0) await sleep(rest);
+    busyStop();
+    // If the screen stays (say, a mistyped key), the button goes back to normal.
+    btn.textContent = label; btn.disabled = false; btn.removeAttribute("aria-busy"); btn.removeAttribute("aria-label");
+  }
+}
+async function makeKey(name, pq, btn) {
   const w = wipes;
-  const k = await Crypto.newKey(pq);
+  const k = await whileWorking(btn, "Making key…", () => Crypto.newKey(pq));
   if (w !== wipes) return;
-  for (const other of S.keys) other.open = false;
-  Object.assign(k, { n: ++keySeq, name: name || (keySeq === 1 ? "My key" : "Key " + keySeq), pq, created: new Date(), time: timeNow(), backedUp: false, showSecret: false, fresh: true, open: true });
-  S.keys.unshift(k); S.sheet = null; S.notice = null; S.tab = "keys"; render(); snack("Key made. Back up the secret key.");
+  placeKey(k, name, { pq, backedUp: false });
 }
 
 /* ---------- sheets ---------- */
@@ -713,7 +732,7 @@ function sheet() {
       h("div", { role: "radiogroup", "aria-label": "Key type", style: "display:flex;flex-direction:column;gap:8px" },
         opt("pq", "Strongest", "Recommended", "Post-quantum. Senders need Tyst or a recent version of age (1.3+).", true),
         opt("classic", "Most compatible", null, "Classic. Works with every version of age.")),
-      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: () => makeKey(name.value.trim(), document.querySelector('input[name="kt"]:checked').value === "pq") }, "Make key"),
+      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: e => makeKey(name.value.trim(), document.querySelector('input[name="kt"]:checked').value === "pq", e.currentTarget) }, "Make key"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
   } else if (s.kind === "addkey") {
     const name = h("input", { id: "addname", type: "text", value: S.keys.length ? "Key " + (keySeq + 1) : "My key", autocapitalize: "words" });
@@ -729,16 +748,14 @@ function sheet() {
       } }, icon("paste", true), "Paste")),
       h("div", {}, h("div", { class: "field" }, h("label", { for: "addname" }, "Name"), name), h("div", { class: "support" }, "Only shown in Tyst, to tell your keys apart.")),
       err,
-      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: async () => {
+      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: async e => {
         const w = wipes;
-        const r = await c.keyFromSecret(secret);
+        const r = await whileWorking(e.currentTarget, "Adding key…", () => c.keyFromSecret(secret));
         if (w !== wipes) return;
         if (r.error) { err.textContent = r.error; return; }
         if (S.keys.some(k => k.id === r.id)) { err.textContent = "That key is already in Tyst."; return; }
-        for (const other of S.keys) other.open = false;
         S.removed = S.removed.filter(x => x.pub !== r.pub);
-        S.keys.unshift(Object.assign(r, { n: ++keySeq, name: name.value.trim() || (keySeq === 1 ? "My key" : "Key " + keySeq), created: new Date(), time: timeNow(), added: true, backedUp: true, showSecret: false, fresh: true, open: true }));
-        S.sheet = null; S.notice = null; S.tab = "keys"; render(); snack("Key added. Its public key is ready to share.");
+        placeKey(r, name.value.trim(), { added: true, backedUp: true });
       } }, "Add key"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
   } else if (s.kind === "keyopts") {
