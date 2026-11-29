@@ -20,7 +20,7 @@ uses it and everything around it.
 | 9 | Low | A passphrase file asking for 1 GB of scrypt memory, or a crashed worker, could take the app down. | scrypt is capped at 2^19 (512 MB); a crashed worker reports an error; a crashed page restarts cleanly; transfers are capped at 100 MB. |
 | 10 | Low | When trying the session's keys automatically, a damaged-file error was hidden; files with post-quantum and classic keys were labelled post-quantum. | Only "no key matches" falls through to asking for a key; such files are labelled as including a classic key. |
 | 11 | Low | Build supply chain. | GitHub Actions pinned to commits; Gradle download checked against its checksum; every Gradle dependency checked against `gradle/verification-metadata.xml`; npm packages installed without running install scripts. |
-| 12 | Info | Smaller hardening. | Content-Security-Policy on the page; content access off; direction-control characters removed from file names; obvious passphrases flagged; tapjacking and task-hijacking protections. |
+| 12 | Info | Smaller hardening. | Content-Security-Policy on the page; content access off; direction-control characters removed from file names; obvious passphrases flagged; tapjacking protection. (A task-hijacking flag was tried in 0.8.0 and removed in 0.8.1: it made Android start a fresh copy of Tyst from the home screen, and the attack it guards against mainly affects older, unpatched Android versions.) |
 
 ## Already in place before the review
 

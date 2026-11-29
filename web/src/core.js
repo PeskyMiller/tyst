@@ -23,8 +23,27 @@ export function checkRecipient(input) {
   return { key: r, pq: kind[1] };
 }
 
+// Big files are fed to the library in 1 MB pieces, so onProgress(done, total) can say how far it is.
+const PROGRESS_FROM = 4 * 1024 * 1024, PIECE = 1024 * 1024;
+function piecesOf(bytes, onProgress) {
+  let off = 0;
+  return new ReadableStream({ pull(ctrl) {
+    if (off >= bytes.length) { ctrl.close(); return; }
+    const end = Math.min(off + PIECE, bytes.length);
+    ctrl.enqueue(bytes.subarray(off, end)); off = end; onProgress(off, bytes.length);
+  } });
+}
+async function readAll(stream) {
+  const parts = []; let n = 0; const r = stream.getReader();
+  for (;;) { const { done, value } = await r.read(); if (done) break; parts.push(value); n += value.length; }
+  const out = new Uint8Array(n); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+const withProgress = (data, onProgress) => onProgress && data instanceof Uint8Array && data.length >= PROGRESS_FROM;
+
 // opts: { passphrase } or { recipients: [...] }. data: Uint8Array or string. Returns armored text.
-export async function encryptArmored(data, opts) {
+export async function encryptArmored(data, opts, onProgress) {
   const e = new age.Encrypter();
   if (opts.passphrase != null) e.setPassphrase(opts.passphrase);
   else {
@@ -36,7 +55,8 @@ export async function encryptArmored(data, opts) {
     if (new Set(checked.map(r => r.pq)).size > 1) throw new Error("Post-quantum and classic keys can't be mixed in one file.");
     for (const r of checked) e.addRecipient(r.key);
   }
-  return age.armor.encode(await e.encrypt(data));
+  const out = withProgress(data, onProgress) ? await readAll(await e.encrypt(piecesOf(data, onProgress))) : await e.encrypt(data);
+  return age.armor.encode(out);
 }
 
 // The binary age file, from either binary or armored (text) input. Throws if it isn't one.
@@ -83,7 +103,7 @@ function scryptLogN(raw) {
 const noMatch = message => Object.assign(new Error(message), { noMatch: true });
 
 // input: Uint8Array, binary or armored. opts: { passphrase?, identities: [...] }
-export async function decryptAny(input, opts) {
+export async function decryptAny(input, opts, onProgress) {
   const raw = toBinary(input);
   const ids = opts.identities || [];
   if (!opts.passphrase && !ids.length) throw new Error("Enter the passphrase or a secret key.");
@@ -96,7 +116,7 @@ export async function decryptAny(input, opts) {
   for (const id of ids) {
     try { d.addIdentity(id); } catch { throw new Error("A secret key couldn't be read. It should start with AGE-SECRET-KEY-."); }
   }
-  try { return await d.decrypt(raw); }
+  try { return withProgress(raw, onProgress) ? await readAll(await d.decrypt(piecesOf(raw, onProgress))) : await d.decrypt(raw); }
   catch (err) {
     const m = String(err && err.message || err);
     if (/no identity matched/i.test(m)) {

@@ -72,10 +72,11 @@ class MainActivity : Activity() {
     private val pendingIncoming = mutableListOf<String>()
     private var canGoBack = false
     private val handler = Handler(Looper.getMainLooper())
-    private val wipeLater = Runnable { wipe() }
+    private val wipeLater = Runnable { wipe("away") }
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) = wipe()
+        override fun onReceive(context: Context?, intent: Intent?) = wipe("locked")
     }
+    private var restarted = false   // Android closed Tyst in the background and is starting it again
 
     // The last secret Tyst copied, so it can take it off the clipboard again (and only that).
     private var secretClipStamp: Long? = null
@@ -88,6 +89,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        restarted = savedInstanceState?.getBoolean(STATE_STARTED) == true
         File(cacheDir, "shared").deleteRecursively()   // versions before 0.8 wrote shared files here
 
         // Keep secrets out of screenshots, screen recordings and the recent-apps overview.
@@ -143,6 +145,10 @@ class MainActivity : Activity() {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 pageReady = true
+                if (restarted) {
+                    restarted = false
+                    web.evaluateJavascript("window.tystNotice && window.tystNotice('restarted')", null)
+                }
                 pendingIncoming.forEach { deliverIncoming(it) }
                 pendingIncoming.clear()
             }
@@ -150,7 +156,7 @@ class MainActivity : Activity() {
             // If the page's process crashes (usually out of memory), start fresh instead of closing Tyst.
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 pageReady = false   // the page is gone; there's nothing to call in it
-                wipe()
+                wipe("restarted")
                 recreate()
                 return true
             }
@@ -219,15 +225,21 @@ class MainActivity : Activity() {
         if (hasFocus) clearSecretClip(onlyIfExpired = true)
     }
 
-    /** Forgets everything from this session, in the page and here. */
-    private fun wipe() {
+    // Marks that Tyst was running, so a restart by Android can be told apart from a fresh start.
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_STARTED, true)
+    }
+
+    /** Forgets everything from this session, in the page and here. [reason] picks the page's message. */
+    private fun wipe(reason: String) {
         handler.removeCallbacks(wipeLater)
         SharedFilesProvider.clear()
         pendingIncoming.clear()
         pendingSave?.let { it.bytes.fill(0); notifySaved(it.id, false) }
         pendingSave = null
         clearSecretClip(onlyIfExpired = false)
-        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe()", null)
+        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe(${JSONObject.quote(reason)})", null)
     }
 
     // Tyst is already open and something new is shared to it.
@@ -437,7 +449,7 @@ class MainActivity : Activity() {
     // everything and leaving Recents), instead of Android's default of keeping it in the background.
     private fun onBack() {
         if (canGoBack) goBackInPage() else {
-            wipe()
+            wipe("closed")
             finishAndRemoveTask()
         }
     }
@@ -535,6 +547,7 @@ class MainActivity : Activity() {
         private const val MAX_INCOMING_BYTES = 100L * 1024 * 1024   // 100 MB in total per share
         private const val WIPE_AFTER_MS = 60_000L
         private const val CLEAR_CLIP_AFTER_MS = 60_000L
+        private const val STATE_STARTED = "tyst.started"
 
         /**
          * A file name without folder parts, odd characters or a leading dot, never empty. Direction controls

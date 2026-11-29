@@ -73,6 +73,7 @@ const fresh = () => ({
   hist: { enc: [], dec: [] },
   histOpen: { enc: null, dec: null },   // null = automatic: open only when nothing is ready
   work: null,             // { kind, cancel, onCancel } while encrypting or decrypting
+  notice: null,           // a message shown at the top of the main screens until dismissed
 });
 const S = fresh();
 let keySeq = 0;
@@ -116,19 +117,23 @@ const Crypto = (() => {
   const start = () => {
     try {
       w = new Worker(URL.createObjectURL(new Blob([window.TYST_WORKER || ""], { type: "text/javascript" })));
-      w.onmessage = ({ data }) => { const p = waiting.get(data.id); if (!p) return; waiting.delete(data.id); data.ok ? p.res(data.result) : p.rej(Object.assign(new Error(data.error), { noMatch: data.noMatch })); };
+      w.onmessage = ({ data }) => {
+        const p = waiting.get(data.id); if (!p) return;
+        if (data.progress) { if (p.onProgress) p.onProgress(...data.progress); return; }
+        waiting.delete(data.id); data.ok ? p.res(data.result) : p.rej(Object.assign(new Error(data.error), { noMatch: data.noMatch }));
+      };
       w.onerror = e => { e.preventDefault(); w.terminate(); failAll("Tyst ran out of memory. Try a smaller file."); start(); };
     } catch { w = null; }
   };
   start();
   const direct = { encrypt: c.encryptArmored, decrypt: c.decryptAny, newKey: c.newKey };
-  const call = (op, ...args) => {
-    if (!w) return direct[op](...args);
-    return new Promise((res, rej) => { const id = ++seq; waiting.set(id, { res, rej }); w.postMessage({ id, op, args }); });
+  const call = (op, onProgress, ...args) => {
+    if (!w) return direct[op](...args, onProgress);
+    return new Promise((res, rej) => { const id = ++seq; waiting.set(id, { res, rej, onProgress }); w.postMessage({ id, op, args }); });
   };
   // Stops whatever is running and starts a fresh worker, so nothing from this session stays in it.
   const reset = () => { if (!w) return; w.terminate(); failAll("Cancelled"); start(); };
-  return { encrypt: (d, o) => call("encrypt", d, o), decrypt: (b, o) => call("decrypt", b, o), newKey: pq => call("newKey", pq), reset };
+  return { encrypt: (d, o, p) => call("encrypt", p, d, o), decrypt: (b, o, p) => call("decrypt", p, b, o), newKey: pq => call("newKey", null, pq), reset };
 })();
 
 /* ---------- snackbar ---------- */
@@ -183,6 +188,12 @@ function clearable(ta, onclear) {
 function readyBox(title, detail, ...kids) {
   return h("section", { class: "ready", "aria-label": title }, h("div", { class: "rh" }, h("span", {}, title), h("span", { class: "muted" }, detail)), kids);
 }
+// What Tyst wants you to know when you come back, such as that it wiped everything.
+function noticeBar() {
+  if (!S.notice) return null;
+  return h("div", { class: "note notice", role: "status" }, icon("info", true), h("span", { style: "flex:1" }, S.notice),
+    h("button", { class: "ib", type: "button", "aria-label": "Dismiss", style: "width:36px;height:36px;margin:-8px -6px -8px 0", onclick: () => { S.notice = null; render(); } }, icon("close", true)));
+}
 function bottom(...kids) { return h("div", { class: "bottom" }, kids); }
 function nav() {
   const tabs = [["enc", "Encrypt", "lock"], ["dec", "Decrypt", "unlock"], ["keys", "Keys", "key"]];
@@ -191,8 +202,9 @@ function nav() {
       h("span", { class: "pill" }, icon(ic)), label)));
 }
 function passField(id, value, show, oninput, ontoggle, label = "Passphrase") {
-  const input = h("input", { id, type: show ? "text" : "password", value, autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", oninput: e => oninput(e.target.value) });
-  return h("div", { class: "field" }, h("label", { for: id }, label), input,
+  const input = h("input", { id, type: show ? "text" : "password", value, autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", oninput: e => { oninput(e.target.value); x.hidden = !e.target.value; } });
+  const x = h("button", { class: "ib clr", type: "button", "aria-label": "Clear passphrase", hidden: !value || null, onclick: () => { input.value = ""; oninput(""); x.hidden = true; input.focus(); } }, icon("close"));
+  return h("div", { class: "field" }, h("label", { for: id }, label), input, x,
     h("button", { class: "ib", type: "button", "aria-label": show ? "Hide passphrase" : "Show passphrase", "aria-pressed": String(show), onclick: ontoggle }, icon(show ? "eye" : "eyeOff")));
 }
 function fileRow(name, detail, onremove, ic = "file", attn) {
@@ -256,7 +268,8 @@ function openHistory(kind, it) {
 // decodes into place. A status line with Cancel appears only if the work takes over 2 s.
 const Busy = { raf: 0, timer: 0, line: null, say: null };
 const MIN_WORK = () => reduced() ? 0 : 650;
-function busyStart(btn, plain, status, onCancel) {
+const BIG = 10 * 1024 * 1024;   // from this size, the status line with progress shows at once
+function busyStart(btn, plain, status, onCancel, now) {
   if (btn) {
     btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.setAttribute("aria-label", plain);
     if (reduced()) btn.textContent = plain;
@@ -273,7 +286,7 @@ function busyStart(btn, plain, status, onCancel) {
   const line = h("div", { class: "busyline", role: "status" }, say, h("button", { class: "btn", type: "button", onclick: onCancel }, "Cancel"));
   if (btn) btn.after(line);
   Busy.line = line; Busy.say = say;
-  Busy.timer = setTimeout(() => line.classList.add("show"), 2000);
+  Busy.timer = setTimeout(() => line.classList.add("show"), now ? 0 : 2000);
 }
 function busySay(text) { if (Busy.say) Busy.say.textContent = text; }
 function busyStop() {
@@ -308,7 +321,7 @@ function encHome() {
     : [clearable(h("textarea", { id: "enctext", "aria-label": "Text to encrypt", placeholder: "Type or paste the text to encrypt", value: E.text, autocapitalize: "sentences", autocomplete: "off", autocorrect: "off", spellcheck: "false",
         oninput: e => { E.text = e.target.value; go.disabled = !E.text; go.textContent = E.text ? "Continue with text" : "Continue"; } }), () => { E.text = ""; render(); $("#enctext").focus(); })];
   return h("div", { class: "screen" }, brandBar(aboutBtn()),
-    h("main", { class: "body" }, h("h1", { class: "h" }, "What do you want to encrypt?"),
+    h("main", { class: "body" }, noticeBar(), h("h1", { class: "h" }, "What do you want to encrypt?"),
       seg("What to encrypt", E.src, [["file", "Files"], ["text", "Text"]], v => { E.src = v; render(); }),
       content, sessionList("enc", canGo)),
     bottom(go), nav());
@@ -358,12 +371,13 @@ function encLock() {
         S.keys.map(k => h("button", { class: "chip" + (has(k.pub) ? " on" : ""), type: "button", "aria-pressed": String(has(k.pub)),
           onclick: () => { if (has(k.pub)) { E.recips = E.recips.filter(r => r.key !== k.pub); E.err = ""; render(); } else addKey(k.pub, k.name); } },
           icon(has(k.pub) ? "check" : "key", true), k.name))),
+      err,
       h("p", { class: "muted" }, "Post-quantum and classic keys can't be mixed in one file.")];
   }
   return h("div", { class: "screen" }, stepBar("Lock it", "Step 2 of 2 · " + what, () => { E.screen = "home"; render(); }),
     h("main", { class: "body" }, h("h1", { class: "h" }, "How should it be locked?"),
       seg("Lock with", E.method, [["pass", "Passphrase"], ["keys", "Public key"]], v => { E.method = v; E.err = ""; render(); }),
-      body, err),
+      body, E.method === "pass" ? err : null),
     bottom(h("button", { class: "btn fill", type: "button", onclick: runEncrypt }, E.src === "file" ? "Encrypt " + what : "Encrypt text")));
 }
 
@@ -387,7 +401,8 @@ async function runEncrypt() {
   const summary = opts.passphrase != null ? "Locked with a passphrase" : `Locked to ${plural(opts.recipients.length, "key", "keys")}`;
   const label = src => src.text != null ? "Encrypting the text…" : sources.length > 1 ? `Encrypting ${src.name} · ${sources.indexOf(src) + 1} of ${sources.length}…` : `Encrypting ${src.name}…`;
   const work = beginWork("enc");
-  busyStart(liveButton(), "Encrypting…", label(sources[0]), work.onCancel);
+  const big = sources.reduce((a, s) => a + (s.size || 0), 0) >= BIG;
+  busyStart(liveButton(), "Encrypting…", label(sources[0]), work.onCancel, big);
   const t0 = performance.now(); const items = [];
   try {
     for (const src of sources) {
@@ -395,7 +410,8 @@ async function runEncrypt() {
       busySay(label(src));
       const data = src.text != null ? src.text : await src.read();
       let armored;
-      try { armored = await Crypto.encrypt(data, opts); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
+      const counted = (done, total) => busySay(label(src).replace(/…$/, "") + ` · ${c.fmtBytes(done)} of ${c.fmtBytes(total)}`);
+      try { armored = await Crypto.encrypt(data, opts, counted); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
       if (work.cancel) return;
       items.push({ name: src.name + ".age", isText: src.text != null, armored, bytes: c.dearmor(armored), lockedWith: summary, saved: false, copied: false, time: timeNow(),
         cmd: ageCommand(src.name, opts.passphrase != null) });
@@ -409,8 +425,9 @@ async function runEncrypt() {
   busyStop();
   S.hist.enc.unshift(...items.slice().reverse());
   E.result = { items, summary, fresh: true };
-  E.files = []; E.text = ""; E.pass = ""; E.show = false; E.generated = false; E.err = "";
-  S.work = null; E.screen = "done"; render();
+  // Start the next file afresh: no passphrase, and no keys, so nothing is locked to someone by accident.
+  E.files = []; E.text = ""; E.pass = ""; E.show = false; E.generated = false; E.recips = []; E.err = "";
+  S.work = null; S.notice = null; E.screen = "done"; render();
 }
 
 function encDone() {
@@ -475,7 +492,7 @@ function decHome() {
       h("p", { class: "err", role: "alert" }, D.err)];
   }
   return h("div", { class: "screen" }, brandBar(aboutBtn()),
-    h("main", { class: "body" }, h("h1", { class: "h" }, "What do you want to decrypt?"),
+    h("main", { class: "body" }, noticeBar(), h("h1", { class: "h" }, "What do you want to decrypt?"),
       seg("What to decrypt", D.src, [["file", "File"], ["text", "Pasted text"]], v => { D.src = v; D.err = ""; render(); }),
       content,
       h("p", { class: "muted" }, "Tyst reads the file's header to see how it's locked, so the next step asks only for what's needed."),
@@ -529,10 +546,11 @@ async function runDecrypt(opts, quiet) {
     }
   }
   const work = beginWork("dec");
-  busyStart(liveButton(), "Decrypting…", "Decrypting " + (D.file.fromText ? "the pasted text" : D.file.name) + "…", work.onCancel);
+  const what = "Decrypting " + (D.file.fromText ? "the pasted text" : D.file.name);
+  busyStart(liveButton(), "Decrypting…", what + "…", work.onCancel, D.file.raw.length >= BIG);
   const t0 = performance.now(); let out;
   try {
-    out = await Crypto.decrypt(D.file.raw.slice(), opts);
+    out = await Crypto.decrypt(D.file.raw.slice(), opts, (done, total) => busySay(`${what} · ${c.fmtBytes(done)} of ${c.fmtBytes(total)}`));
     if (work.cancel) return false;
     const rest = MIN_WORK() - (performance.now() - t0); if (rest > 0) await sleep(rest);
   } catch (e) {
@@ -540,7 +558,11 @@ async function runDecrypt(opts, quiet) {
     busyStop(); S.work = null;
     if (quiet && e.noMatch) D.screen = "unlock";   // none of this session's keys fit: ask for one
     else D.err = e.message || String(e);
-    render(); return false;
+    const wrongPass = !quiet && e.noMatch && opts.passphrase != null;
+    if (wrongPass) D.pass = "";                    // ready for the next try
+    render();
+    if (wrongPass) $("#dpass").focus();
+    return false;
   }
   if (work.cancel) return false;
   busyStop();
@@ -548,6 +570,7 @@ async function runDecrypt(opts, quiet) {
   const img = c.imageType(out); const text = img ? null : c.asText(out);
   const item = { name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, saved: false, time: timeNow(), fresh: true };
   S.hist.dec.unshift(item);
+  S.notice = null;
   D.result = item; D.reveal = false; D.file = null; D.info = null; D.text = ""; D.pass = ""; D.ids = ""; D.show = false; D.err = "";
   S.work = null; D.screen = "done"; render(); return true;
 }
@@ -582,7 +605,7 @@ function decDone() {
 function keyIntro(asHelp) {
   return h("div", { class: "screen" },
     asHelp ? appBar("How keys work", { back: () => { S.overlay = null; render(); } }) : appBar("Your keys", { action: aboutBtn() }),
-    h("main", { class: "body" },
+    h("main", { class: "body" }, asHelp ? null : noticeBar(),
       h("div", { class: "duo", "aria-hidden": "true" }, icon("unlock"), icon("key")),
       h("h1", { class: "h", style: "text-align:center" }, "Let people send you encrypted files"),
       h("ol", { class: "ol" },
@@ -634,7 +657,7 @@ function keysScreen() {
   const help = h("button", { class: "ib", type: "button", "aria-label": "How keys work", onclick: () => { S.overlay = "keyhelp"; render(); } }, icon("help"));
   return h("div", { class: "screen" }, appBar("Your keys", { action: help }),
     h("div", { class: "wrapfab" },
-      h("main", { class: "body" }, S.keys.map(keyCard),
+      h("main", { class: "body" }, noticeBar(), S.keys.map(keyCard),
         h("p", { class: "muted" }, (S.keys.length > 1 ? "Tap a key to open or close it. " : "") + "When you decrypt a file locked to one of these keys, Tyst picks the key for you.")),
       h("button", { class: "fab", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, icon("plus"), "New key")),
     nav());
@@ -668,10 +691,17 @@ function sheet() {
       h("button", { type: "button", onclick: () => { k.showSecret = !k.showSecret; close(); } }, icon(k.showSecret ? "eyeOff" : "eye"), k.showSecret ? "Hide secret key" : "Show secret key"),
       h("button", { type: "button", onclick: async () => { S.sheet = null; render(); snack((await copyText(k.id, true)) ? "Secret key copied" : "Copying is blocked here"); } }, icon("copy"), "Copy secret key"),
       h("button", { type: "button", onclick: async () => { S.sheet = null; render(); snack((await copyText(k.pub)) ? "Public key copied (full)" : "Copying is blocked here"); } }, icon("copy"), "Copy full public key"),
-      h("button", { type: "button", class: "danger", onclick: () => {
-        if (!k.backedUp && !confirmRemove(k)) return;
-        S.keys = S.keys.filter(x => x !== k); close(); snack("Key removed");
-      } }, icon("trash"), "Remove key"))];
+      h("button", { type: "button", class: "danger", onclick: () => { S.sheet = { kind: "removekey", k }; render(); } }, icon("trash"), "Remove key"))];
+  } else if (s.kind === "removekey") {
+    const k = s.k;
+    content = [h("h2", { class: "h" }, `Remove ${k.name}?`),
+      h("p", { class: "lead", style: "margin:0" }, k.backedUp
+        ? "You've backed up its secret key, so you can add it back by pasting it when you decrypt."
+        : "Its secret key isn't backed up. Files locked to this key can't be opened once it's removed."),
+      h("button", { class: "btn fill danger", type: "button", style: "min-height:54px", onclick: () => {
+        S.keys = S.keys.filter(x => x !== k); S.enc.recips = S.enc.recips.filter(r => r.key !== k.pub); close(); snack("Key removed");
+      } }, "Remove"),
+      h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
   } else if (s.kind === "sharedtext") {
     content = [h("h2", { class: "h" }, "Replace your text?"),
       h("p", { class: "lead", style: "margin:0" }, "Another app shared text to Tyst, but there's already text waiting to be encrypted."),
@@ -686,14 +716,7 @@ function sheet() {
       h("p", { class: "muted" }, it.cmd)];
   }
   return h("div", { class: "scrim", onclick: e => { if (e.target === e.currentTarget) close(); } },
-    h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": s.kind === "newkey" ? "Make a key" : s.kind === "sharedtext" ? "Replace your text?" : "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
-}
-let removeArmed = null;
-function confirmRemove(k) {
-  if (removeArmed === k) { removeArmed = null; return true; }
-  removeArmed = k; snack("This secret key isn't backed up. Tap Remove again to delete it anyway.");
-  setTimeout(() => { if (removeArmed === k) removeArmed = null; }, 4000);
-  return false;
+    h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": { newkey: "Make a key", sharedtext: "Replace your text?", removekey: "Remove key" }[s.kind] || "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
 }
 
 /* ---------- About and licenses ---------- */
@@ -824,8 +847,8 @@ window.tystIncoming = list => {
 };
 
 /* ---------- wipe: called by the app when the phone locks, after a minute in the background, and on close ---------- */
-let wiped = false;
-window.tystWipe = () => {
+const WIPED = { locked: "Tyst wiped everything when the phone locked.", away: "Tyst wiped everything after a minute in the background." };
+window.tystWipe = reason => {
   if (S.work) { S.work.cancel = true; busyStop(); }
   Crypto.reset();
   forget(S.hist.enc); forget(S.hist.dec);
@@ -833,13 +856,13 @@ window.tystWipe = () => {
   if (S.enc.result) forget(S.enc.result.items);
   if (S.dec.file && S.dec.file.raw) S.dec.file.raw.fill(0);
   Object.assign(S, fresh(), { tab: S.tab });
-  keySeq = 0; removeArmed = null;
+  keySeq = 0;
+  S.notice = WIPED[reason] || "Tyst wiped everything.";
   for (const el of document.querySelectorAll("input,textarea")) el.value = "";
   render({ instant: true });
-  wiped = true;
 };
-// Say so when you come back, so a missing result isn't a surprise.
-document.addEventListener("visibilitychange", () => { if (!document.hidden && wiped) { wiped = false; snack("Tyst wiped everything while you were away"); } });
+// Android closed Tyst in the background and it started again: say so, so missing results aren't a mystery.
+window.tystNotice = kind => { if (kind === "restarted") { S.notice = "Android closed Tyst in the background, so everything from before is gone."; render({ instant: true }); } };
 
 /* ---------- keyboard: hide the navigation bar while typing ---------- */
 const isField = el => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["file", "radio"].includes(el.type)));
