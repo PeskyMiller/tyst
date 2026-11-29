@@ -71,6 +71,7 @@ const S = {
   dec: { screen: "home", src: "file", file: null, text: "", info: null, pass: "", show: false, ids: "", result: null, err: "", reveal: false },
   keys: [],
   hist: { enc: [], dec: [] },
+  histOpen: { enc: null, dec: null },   // null = automatic: open only when nothing is ready
   work: null,             // { kind, title, sub, frac, cancel }
 };
 let keySeq = 0;
@@ -171,6 +172,10 @@ function clearable(ta, onclear) {
   ta.addEventListener("input", () => { x.hidden = !ta.value; });
   return h("div", { class: "clearable" }, ta, x);
 }
+// The things the next step will work on, grouped so they can't be mixed up with earlier results.
+function readyBox(title, detail, ...kids) {
+  return h("section", { class: "ready", "aria-label": title }, h("div", { class: "rh" }, h("span", {}, title), h("span", { class: "muted" }, detail)), kids);
+}
 function bottom(...kids) { return h("div", { class: "bottom" }, kids); }
 function nav() {
   const tabs = [["enc", "Encrypt", "lock"], ["dec", "Decrypt", "unlock"], ["keys", "Keys", "key"]];
@@ -198,11 +203,15 @@ function zone(title, sub, onfiles, multiple) {
 }
 const asFile = f => ({ name: f.name, size: f.size, read: async () => { try { return new Uint8Array(await f.arrayBuffer()); } catch { throw new Error("Couldn't read " + f.name + ". Folders aren't supported: zip a folder first."); } } });
 const asBytesFile = (name, bytes) => ({ name, size: bytes.length, read: async () => bytes });
-function sessionList(kind) {
+function sessionList(kind, ready) {
   const items = S.hist[kind];
   if (!items.length) return null;
-  return h("section", { "aria-label": "This session" },
-    h("div", { class: "sect" }, h("h2", {}, "This session"),
+  const open = S.histOpen[kind] ?? !ready;
+  const toggle = h("button", { class: "earlier", type: "button", "aria-expanded": String(open), onclick: () => { S.histOpen[kind] = !open; render(); } },
+    icon("chev", true), h("span", {}, `Earlier this session (${items.length})`));
+  if (!open) return h("section", { "aria-label": "Earlier this session" }, h("div", { class: "sect" }, toggle));
+  return h("section", { "aria-label": "Earlier this session" },
+    h("div", { class: "sect" }, toggle,
       h("button", { class: "btn", type: "button", style: "border:0;min-height:40px", onclick: () => { clearHistory(kind); } }, "Clear")),
     h("div", { class: "list" }, items.map(it => h("button", { class: "row", type: "button", onclick: () => openHistory(kind, it) },
       h("div", { class: "av" }, icon(kind === "enc" ? (it.isText ? "text" : "lock") : (it.text != null ? "file" : it.image ? "image" : "file"))),
@@ -230,18 +239,23 @@ function openHistory(kind, it) {
 function encHome() {
   const E = S.enc;
   const canGo = E.src === "file" ? E.files.length > 0 : E.text.length > 0;
-  const go = h("button", { class: "btn fill", type: "button", disabled: !canGo || null, onclick: () => { E.err = ""; E.screen = "lock"; render(); } }, "Continue");
+  const goLabel = !canGo ? "Continue" : E.src === "file" ? "Continue with " + plural(E.files.length, "file", "files") : "Continue with text";
+  const go = h("button", { class: "btn fill", type: "button", disabled: !canGo || null, onclick: () => { E.err = ""; E.screen = "lock"; render(); } }, goLabel);
+  const addFiles = fs => { E.files.push(...fs.map(asFile)); S.histOpen.enc = null; render(); };
   const content = E.src === "file"
-    ? [zone("Choose files", N ? "Opens Android's file picker" : "Or drop them here", fs => { E.files.push(...fs.map(asFile)); render(); }, true),
-       E.files.length ? h("p", { class: "muted" }, `${plural(E.files.length, "file", "files")} · ${c.fmtBytes(E.files.reduce((a, f) => a + f.size, 0))}`) : null,
-       E.files.length ? h("div", { class: "list" }, E.files.map((f, i) => fileRow(f.name, c.fmtBytes(f.size), () => { E.files.splice(i, 1); render(); }, /\.(jpe?g|png|gif|webp|heic)$/i.test(f.name) ? "image" : "file"))) : null,
-       N ? h("p", { class: "muted" }, "You can also share files to Tyst from other apps.") : null]
+    ? (E.files.length
+      ? [readyBox("Ready to encrypt", `${plural(E.files.length, "file", "files")} · ${c.fmtBytes(E.files.reduce((a, f) => a + f.size, 0))}`,
+          h("div", { class: "list" }, E.files.map((f, i) => fileRow(f.name, c.fmtBytes(f.size), () => { E.files.splice(i, 1); render(); }, /\.(jpe?g|png|gif|webp|heic)$/i.test(f.name) ? "image" : "file"))),
+          h("label", { class: "addmore" }, icon("plus", true), "Add more",
+            h("input", { type: "file", multiple: true, onchange: e => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) addFiles(fs); } })))]
+      : [zone("Choose files", N ? "Opens Android's file picker" : "Or drop them here", addFiles, true),
+         N ? h("p", { class: "muted" }, "You can also share files to Tyst from other apps.") : null])
     : [clearable(h("textarea", { id: "enctext", "aria-label": "Text to encrypt", placeholder: "Type or paste the text to encrypt", value: E.text, autocapitalize: "sentences",
-        oninput: e => { E.text = e.target.value; go.disabled = !E.text; } }), () => { E.text = ""; render(); $("#enctext").focus(); })];
+        oninput: e => { E.text = e.target.value; go.disabled = !E.text; go.textContent = E.text ? "Continue with text" : "Continue"; } }), () => { E.text = ""; render(); $("#enctext").focus(); })];
   return h("div", { class: "screen" }, brandBar(aboutBtn()),
     h("main", { class: "body" }, h("h1", { class: "h" }, "What do you want to encrypt?"),
       seg("What to encrypt", E.src, [["file", "Files"], ["text", "Text"]], v => { E.src = v; render(); }),
-      content, sessionList("enc")),
+      content, sessionList("enc", canGo)),
     bottom(go), nav());
 }
 
@@ -387,8 +401,8 @@ function decHome() {
   let content;
   if (D.src === "file") {
     content = D.file
-      ? h("div", { class: "card" }, h("div", { class: "pad" },
-          fileRow(D.file.name, c.fmtBytes(D.file.size), null, D.info ? "lock" : "warn"),
+      ? readyBox("Ready to decrypt", "1 file", h("div", { class: "pad" },
+          fileRow(D.file.name, c.fmtBytes(D.file.size), () => { D.file = null; D.info = null; D.err = ""; render(); }, D.info ? "lock" : "warn"),
           D.info ? h("span", { class: "tag" }, icon("check", true), LOCK_TEXT[D.info]) : null,
           h("p", { class: "err", role: "alert" }, D.err),
           h("label", { class: "btn", style: "align-self:flex-start;position:relative" }, "Choose a different file",
@@ -405,7 +419,7 @@ function decHome() {
       seg("What to decrypt", D.src, [["file", "File"], ["text", "Pasted text"]], v => { D.src = v; D.err = ""; render(); }),
       content,
       h("p", { class: "muted" }, "Tyst reads the file's header to see how it's locked, so the next step asks only for what's needed."),
-      sessionList("dec")),
+      sessionList("dec", ready)),
     bottom(go), nav());
 }
 async function decContinue() {
@@ -655,14 +669,16 @@ function confirmRemove(k) {
 }
 
 /* ---------- About and licenses ---------- */
+// Amiga-style line-art header (FIGlet "Larry 3D" letters).
+const LOGO = [" ______  __    __  ____    ______", "/\\__  _\\/\\ \\  /\\ \\/\\  _`\\ /\\__  _\\", "\\/_/\\ \\/\\ `\\`\\\\/'/\\ \\,\\L\\_\\/_/\\ \\/", "   \\ \\ \\ `\\ `\\ /'  \\/_\\__ \\  \\ \\ \\", "    \\ \\ \\  `\\ \\ \\    /\\ \\L\\ \\ \\ \\ \\", "     \\ \\_\\   \\ \\_\\   \\ `\\____\\ \\ \\_\\", "      \\/_/    \\/_/    \\/_____/  \\/_/"];
 function about() {
-  const version = N && N.version ? N.version() : "web preview";
+  const version = N && N.version ? N.version() : "web";
   const row = (ic, title, desc, extra) => h("div", { class: "row", style: "align-items:flex-start" }, h("div", { class: "av" }, icon(ic)), h("div", { class: "rt" }, h("div", { class: "n", style: "color:var(--hi)" }, title), h("div", { class: "d", style: "color:var(--ink)" }, desc), extra || null));
   return h("div", { class: "screen" }, appBar("About", { back: () => { S.overlay = null; render(); } }),
     h("main", { class: "body" },
-      h("div", { style: "display:grid;justify-items:center;gap:6px;padding:8px 0 4px" },
-        h("div", { class: "brand", style: "font:400 56px/1 VT323,monospace;color:var(--hi);text-shadow:var(--glow)" }, "tyst"),
-        h("div", { class: "muted" }, "Version " + version)),
+      h("div", { class: "logo", role: "img", "aria-label": `Tyst, version ${version}, GPL-3.0 or later` },
+        h("pre", { "aria-hidden": "true" }, h("span", { class: "art" }, LOGO.join("\n")),
+          h("span", { class: "cred" }, "\n " + "-".repeat(35) + "\n" + `  -[ v${version.replace(/^v/, "")} ]-   -[ gPL-3.0+ ]-`))),
       h("p", { style: "margin:0" }, "Quiet file encryption with the age format. Everything happens on this phone: Tyst has no internet permission, and nothing is kept after you close it."),
       h("div", { class: "list" },
         row("phone", "Stays on your phone", "No internet permission, so Android itself stops Tyst from going online. Nothing is backed up or stored."),

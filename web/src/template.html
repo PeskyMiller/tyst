@@ -148,6 +148,25 @@ button.row:hover .rt{color:var(--hi)}
 .preview.veil .vc{display:grid;justify-items:center;gap:8px;padding:24px;text-align:center}
 .preview.veil strong{font-size:16px}
 
+/* ready-to-go group and earlier results */
+.ready{border:1px solid var(--line);border-radius:4px;background:var(--panel);padding:4px 12px 10px}
+.ready .rh{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0 4px;border-bottom:1px solid var(--hair);margin-bottom:4px}
+.ready .rh span:first-child{color:var(--hi);font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.ready .rh .muted{font-size:13px}
+.ready .pad{padding:4px 0 0}
+.addmore{position:relative;display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 4px;color:var(--hi);cursor:pointer;font-size:15px}
+.addmore input{position:absolute;width:1px;height:1px;opacity:0}
+.earlier{flex:1;display:flex;align-items:center;gap:8px;min-height:44px;padding:0;border:0;background:none;color:var(--mute);font:600 13px/1 inherit;font-family:inherit;text-align:left;cursor:pointer}
+.earlier svg{transition:transform .2s var(--ease)}
+.earlier[aria-expanded=true] svg{transform:rotate(90deg)}
+.earlier:hover{color:var(--hi)}
+
+/* About header */
+.logo{display:grid;justify-items:center;padding:8px 0 4px;overflow:hidden}
+.logo pre{margin:0;font:400 min(15px,calc((100vw - 40px)/23.6))/1.18 "JetBrains Mono",monospace;white-space:pre}
+.logo .art{color:var(--hi);text-shadow:var(--glow)}
+.logo .cred{color:var(--mute)}
+
 /* navigation bar */
 .nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--bar);border-top:1px solid var(--line)}
 .nav button{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:66px;padding:8px 4px 10px;border:0;background:transparent;color:var(--mute);font-size:12px;font-weight:500;cursor:pointer}
@@ -166,8 +185,12 @@ body.typing .nav{display:none}
 .sheet .grab{align-self:center;width:36px;height:4px;border-radius:2px;background:var(--line)}
 .sheet .h{font-size:30px}
 .opt{display:flex;gap:14px;padding:14px;border:1px solid var(--line);border-radius:4px;cursor:pointer}
-.opt:has(input:checked){border-color:var(--hi);background:var(--panel2)}
-.opt input{width:20px;height:20px;margin:2px 0 0;accent-color:#39ff6a;flex:none}
+.opt:has(input:checked){border-color:var(--hi);background:var(--bar)}
+.opt input{appearance:none;-webkit-appearance:none;width:20px;height:20px;margin:2px 0 0;flex:none;border:2px solid var(--line);border-radius:50%;background:var(--bar);display:grid;place-items:center;cursor:pointer}
+.opt input::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--hi);transform:scale(0);transition:transform .15s var(--ease)}
+.opt input:checked{border-color:var(--hi)}
+.opt input:checked::before{transform:scale(1)}
+.opt input:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
 .opt b{color:var(--hi)}
 .opt .d{display:block;font-size:13px;color:var(--ink);margin-top:2px}
 .menu{display:flex;flex-direction:column}
