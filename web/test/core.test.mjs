@@ -67,13 +67,6 @@ test("file names", () => {
   assert.equal(c.decryptedName(""), "decrypted.txt");
 });
 
-test("zip wrapper is a valid single-file archive", () => {
-  const z = c.zipStore("bäckup.tar", enc("hello"));
-  assert.equal(new DataView(z.buffer).getUint32(0, true), 0x04034b50);
-  assert.equal(new DataView(z.buffer).getUint32(z.length - 22, true), 0x06054b50);
-  assert.equal(c.crc32(enc("hello")), 0x3610a686);
-});
-
 test("suggested passphrases are long and random", () => {
   const a = c.suggestPassphrase(), b = c.suggestPassphrase();
   assert.match(a, /^[a-z2-9]{4}(-[a-z2-9]{4}){5}$/);

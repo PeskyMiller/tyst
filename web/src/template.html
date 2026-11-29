@@ -6,11 +6,6 @@
 <title>Tyst</title>
 <style>
 /*FONTS*/
-/* VOICE  quiet, exact, phosphor on black: a terminal that behaves like a native Android app
-   IDEA   Material 3 structure (app bar, navigation bar, steps, sheets, snackbars) drawn as a green-screen terminal
-   MOTION steps push in from the right; while working, the button decodes in place, like making a key
-   COLOUR near-black #030806, phosphor #39ff6a, mint text #c8ffd6, red #ff5f56 for secrets and errors
-   TYPE   VT323 for headings, JetBrains Mono for everything else */
 :root{--ease:cubic-bezier(.2,.8,.2,1);--push:420ms;color-scheme:dark;--bg:#030806;--bar:#010402;--panel:#07130b;--panel2:#0b1e11;--ink:#c8ffd6;--hi:#39ff6a;--mute:#6fd88a;--line:#2f9a4c;--hair:#143d21;--on:#021006;--red:#ff5f56;--warn:#ffd25f;--glow:0 0 8px rgba(57,255,106,.45);--scrim:rgba(0,0,0,.66)}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;height:100%}
@@ -49,7 +44,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 .zone:hover,.zone.over{border-style:solid;border-color:var(--hi)}
 .zone strong{color:var(--hi);font-size:16px}
 .zone span{color:var(--mute);font-size:14px}
-.zone input{position:absolute;width:1px;height:1px;opacity:0}
+input.picker{position:absolute;width:1px;height:1px;opacity:0}
 textarea{width:100%;min-height:130px;resize:vertical;padding:12px;border:1px solid var(--line);border-radius:4px;background:var(--bar);color:var(--hi);caret-color:var(--hi);font-size:16px;line-height:1.45}
 textarea::placeholder,input::placeholder{color:#4fae68}
 textarea:focus{border-color:var(--hi);outline:none}
@@ -65,7 +60,6 @@ button.row:hover .rt{color:var(--hi)}
 .rt .d{font-size:13px;color:var(--mute)}
 .rt .d.attn{color:var(--warn)}
 .sect{display:flex;align-items:center;min-height:40px;margin-top:8px;border-top:1px solid var(--hair);padding-top:8px}
-.sect h2{flex:1;margin:0;font-size:13px;font-weight:600;color:var(--mute)}
 
 /* fields */
 .field{position:relative;display:flex;align-items:center;min-height:56px;padding:0 4px 0 12px;border:1px solid var(--line);border-radius:4px;background:var(--bar)}
@@ -104,14 +98,12 @@ button.row:hover .rt{color:var(--hi)}
 .card{border:1px solid var(--line);border-radius:4px;background:var(--panel)}
 .card .pad{padding:16px;display:flex;flex-direction:column;gap:10px}
 .card .div{height:1px;background:var(--hair);margin:0 16px}
-.card .head{display:flex;align-items:center;gap:12px;padding:12px 4px 4px 16px}
 .kh{display:flex;align-items:center;gap:12px;width:100%;min-height:64px;padding:10px 4px 10px 16px;border:0;background:transparent;text-align:left;cursor:pointer}
 .kh .chev{color:var(--mute);transition:transform .35s var(--ease)}
 .card.open .kh .chev{transform:rotate(90deg)}
 .acc{display:grid;grid-template-rows:0fr;transition:grid-template-rows .4s var(--ease)}
 .acc>div{overflow:hidden}
 .card.open .acc{grid-template-rows:1fr}
-.kh .tag{transition:opacity .3s}
 .card.open .kh .tag{display:none}
 .mono{font-size:13px;color:var(--hi);background:var(--bar);border:1px solid var(--hair);border-radius:4px;padding:8px 10px;overflow-wrap:anywhere}
 .mono.sec{color:var(--red);border-color:rgba(255,95,86,.5)}
@@ -155,8 +147,7 @@ button.row:hover .rt{color:var(--hi)}
 .ready .rh .muted{font-size:13px}
 .ready .pad{padding:4px 0 0}
 .addmore{position:relative;display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 4px;color:var(--hi);cursor:pointer;font-size:15px}
-.addmore input{position:absolute;width:1px;height:1px;opacity:0}
-.earlier{flex:1;display:flex;align-items:center;gap:8px;min-height:44px;padding:0;border:0;background:none;color:var(--mute);font:600 13px/1 inherit;font-family:inherit;text-align:left;cursor:pointer}
+.earlier{flex:1;display:flex;align-items:center;gap:8px;min-height:44px;padding:0;border:0;background:none;color:var(--mute);font-size:13px;font-weight:600;line-height:1;text-align:left;cursor:pointer}
 .earlier svg{transition:transform .2s var(--ease)}
 .earlier[aria-expanded=true] svg{transform:rotate(90deg)}
 .earlier:hover{color:var(--hi)}
@@ -212,8 +203,6 @@ a.lnk{color:var(--hi)}
 .out-fwd{animation:pushAway var(--push) var(--ease) both}
 .in-back{animation:pullIn var(--push) var(--ease) both}
 .out-back{z-index:2;animation:pushOut var(--push) var(--ease) both;box-shadow:-12px 0 32px rgba(0,0,0,.6)}
-.in-fade{animation:fadeIn .26s ease-out both}
-.out-fade{animation:fadeOut .18s ease-in both}
 @keyframes pushIn{from{transform:translateX(100%)}to{transform:none}}
 @keyframes pushAway{to{transform:translateX(-28%);opacity:.4}}
 @keyframes pullIn{from{transform:translateX(-28%);opacity:.4}to{transform:none;opacity:1}}

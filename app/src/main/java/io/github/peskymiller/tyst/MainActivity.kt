@@ -47,7 +47,8 @@ import java.io.InputStream
  *  - opening files with Android's file picker, and receiving files other apps share to Tyst,
  *  - saving files with Android's "Save to" screen, and sharing them to other apps,
  *  - copying and pasting text, with secrets marked as sensitive so they stay hidden in clipboard previews,
- *  - Android's back gesture, which steps back through the page's screens.
+ *  - Android's back gesture, which steps back through the page's screens,
+ *  - opening Tyst's GitHub page in the browser (the only web address it knows).
  *
  * The page can't load anything from the internet: the app has no INTERNET permission, and every request
  * that isn't for the page itself is blocked below as well.
@@ -122,7 +123,7 @@ class MainActivity : Activity() {
                 pendingIncoming.clear()
             }
 
-            // The page never navigates anywhere: stay on it.
+            // The page never navigates anywhere: stay on it. (The GitHub link goes through Bridge.openRepo.)
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
             // Block every request that isn't for the page itself (belt and braces: there is no internet permission anyway).
@@ -219,6 +220,18 @@ class MainActivity : Activity() {
             runOnUiThread {
                 canGoBack = value
                 updateBackHandling()
+            }
+        }
+
+        /** Opens Tyst's GitHub page in the browser. The address is fixed here, so the page can't open anything else. */
+        @JavascriptInterface
+        fun openRepo() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL)).addCategory(Intent.CATEGORY_BROWSABLE))
+                } catch (e: ActivityNotFoundException) {
+                    // no browser installed
+                }
             }
         }
 
@@ -434,6 +447,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PAGE_URL = "file:///android_asset/index.html"
+        private const val REPO_URL = "https://github.com/PeskyMiller/tyst"
         private const val REQUEST_OPEN = 1
         private const val REQUEST_SAVE = 2
         private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
