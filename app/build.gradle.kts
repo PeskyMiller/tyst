@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.peskymiller.tyst"
         minSdk = 26          // Android 8.0 and newer
         targetSdk = 36
-        versionCode = 4      // must go up by one for every release
-        versionName = "0.4.0"
+        versionCode = 5      // must go up by one for every release
+        versionName = "0.5.0"
     }
 
     buildTypes {

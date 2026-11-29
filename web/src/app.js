@@ -104,6 +104,24 @@ async function pasteText() {
   try { return await navigator.clipboard.readText(); } catch { return ""; }
 }
 
+/* ---------- encryption runs in a background thread ---------- */
+// So the code rain keeps moving while scrypt or a big file is being processed.
+// If a worker can't start, the same functions run on the main thread instead.
+const Crypto = (() => {
+  let w = null, seq = 0; const waiting = new Map();
+  try {
+    w = new Worker(URL.createObjectURL(new Blob([window.TYST_WORKER || ""], { type: "text/javascript" })));
+    w.onmessage = ({ data }) => { const p = waiting.get(data.id); if (!p) return; waiting.delete(data.id); data.ok ? p.res(data.result) : p.rej(new Error(data.error)); };
+    w.onerror = () => { w = null; for (const [id, p] of waiting) { waiting.delete(id); p.retry(); } };
+  } catch { w = null; }
+  const direct = { encrypt: c.encryptArmored, decrypt: c.decryptAny, newKey: c.newKey };
+  const call = (op, ...args) => {
+    if (!w) return direct[op](...args);
+    return new Promise((res, rej) => { const id = ++seq; waiting.set(id, { res, rej, retry: () => direct[op](...args).then(res, rej) }); w.postMessage({ id, op, args }); });
+  };
+  return { encrypt: (d, o) => call("encrypt", d, o), decrypt: (b, o) => call("decrypt", b, o), newKey: pq => call("newKey", pq) };
+})();
+
 /* ---------- snackbar ---------- */
 let snackTimer;
 function placeSnack() { const el = $("#snack"); el.classList.toggle("low", !!document.querySelector("#app .nav") && !!document.querySelector("#app .bottom")); el.classList.toggle("overfab", !!document.querySelector("#app .fab")); }
@@ -150,7 +168,6 @@ function startRain(cv) {
   stop.slow = () => { slow = .2; };
   return stop;
 }
-let stopRain = null;
 // "Decode" effect: random characters settle into the final text, left to right.
 function scramble(el, final, ms = 650) {
   const set = v => { if ("value" in el && el.tagName === "INPUT") el.value = v; else el.textContent = v; };
@@ -173,12 +190,11 @@ function appBar(title, { back, close, action } = {}) {
   return h("header", { class: "bar" + (left ? " sub" : "") }, left, t, action || null);
 }
 function brandBar(action) {
-  return appBar(h("div", { class: "t" }, h("span", { class: "brand" }, "tyst", h("span", { class: "cur", "aria-hidden": "true" }))), { action });
+  return appBar(h("div", { class: "t" }, h("span", { class: "brand" }, "tyst")), { action });
 }
 function stepBar(title, step, back) {
   return [
     appBar(h("div", { class: "t" }, h("div", { class: "name" }, title), h("div", { class: "step" }, step)), { back }),
-    h("div", { class: "steps", "aria-hidden": "true" }, h("span", { class: "on" }), h("span", { class: "on grow" })),
   ];
 }
 const aboutBtn = () => h("button", { class: "ib", type: "button", "aria-label": "About Tyst", onclick: () => { S.overlay = "about"; render(); } }, icon("info"));
@@ -310,28 +326,32 @@ async function runEncrypt() {
   }
   const sources = E.src === "file" ? E.files.slice() : [{ name: "message.txt", size: E.text.length, text: E.text }];
   const summary = opts.passphrase != null ? "Locked with a passphrase" : `Locked to ${plural(opts.recipients.length, "key", "keys")}`;
-  const work = { kind: "enc", title: E.src === "file" ? "Encrypting " + plural(sources.length, "file", "files") : "Encrypting text", sub: "", cancel: false };
-  S.work = work; E.screen = "working"; render();
+  const label = src => src.text != null ? "Encrypting text…" : sources.length > 1 ? `Encrypting ${src.name} · ${sources.indexOf(src) + 1} of ${sources.length}…` : `Encrypting ${src.name}…`;
+  const work = beginWork("enc");
+  const covered = rainStart(label(sources[0]), work.onCancel);
   const t0 = performance.now(); const items = [];
   try {
-    for (let i = 0; i < sources.length; i++) {
-      if (work.cancel) throw new Error("cancel");
-      const src = sources[i]; setWork(sources.length > 1 ? `${src.name} · ${i + 1} of ${sources.length}` : src.text != null ? "Text" : src.name);
+    for (const src of sources) {
+      if (work.cancel) return;
+      rainSay(label(src));
       const data = src.text != null ? src.text : await src.read();
       let armored;
-      try { armored = await c.encryptArmored(data, opts); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
+      try { armored = await Crypto.encrypt(data, opts); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
+      if (work.cancel) return;
       items.push({ name: src.name + ".age", srcName: src.name, isText: src.text != null, armored, bytes: c.dearmor(armored), lockedWith: summary, saved: false, copied: false, time: timeNow(),
         cmd: opts.passphrase != null ? `age -p -o "${src.name}.age" "${src.name}"` : `age -r <key> -o "${src.name}.age" "${src.name}"` });
     }
-    await finishWork(t0);
-    if (work.cancel) throw new Error("cancel");
+    await covered;
+    const rest = 800 - (performance.now() - t0); if (rest > 0 && !reduced()) await sleep(rest);   // let the rain register
   } catch (e) {
-    S.work = null; E.screen = "lock"; E.err = e.message === "cancel" ? "" : (e.message || String(e)); render(); return;
+    if (work.cancel) return;
+    S.work = null; E.err = e.message || String(e); render(); await rainEnd(); return;
   }
+  if (work.cancel) return;
   S.hist.enc.unshift(...items.slice().reverse());
   E.result = { items, summary };
   E.files = []; E.text = ""; E.pass = ""; E.show = false; E.generated = false; E.err = "";
-  S.work = null; E.screen = "done"; render();
+  S.work = null; E.screen = "done"; render({ instant: true }); await rainEnd();
 }
 
 function encDone() {
@@ -409,7 +429,7 @@ async function decContinue() {
   // Locked to a key? Try the keys made this session first: Tyst picks the key for you.
   if (D.info !== "pass") {
     const mine = S.keys.filter(k => k.pq === (D.info === "pq")).map(k => k.id);
-    if (mine.length && await runDecrypt({ identities: mine }, true)) return;
+    if (mine.length) { await runDecrypt({ identities: mine }, true); return; }
   }
   D.screen = "unlock"; render();
 }
@@ -441,23 +461,27 @@ async function runDecrypt(opts, quiet) {
     if (opts.passphrase != null && !opts.passphrase) { D.err = "Enter the passphrase."; render(); return false; }
     if (opts.identities && !opts.identities.length) { D.err = "Paste a secret key. It starts with AGE-SECRET-KEY-."; render(); return false; }
   }
-  const work = { kind: "dec", title: "Decrypting", sub: D.file.fromText ? "Pasted text" : D.file.name, cancel: false };
-  const back = D.screen;
-  S.work = work; D.screen = "working"; render();
+  const work = beginWork("dec");
+  const covered = rainStart("Decrypting " + (D.file.fromText ? "the pasted text" : D.file.name) + "…", work.onCancel);
   const t0 = performance.now(); let out;
   try {
-    out = await c.decryptAny(D.file.raw, opts);
-    if (!work.cancel) await finishWork(t0);
+    out = await Crypto.decrypt(D.file.raw.slice(), opts);
+    if (work.cancel) return false;
+    await covered;
+    const rest = 800 - (performance.now() - t0); if (rest > 0 && !reduced()) await sleep(rest);
   } catch (e) {
-    S.work = null; D.screen = quiet ? back : "unlock"; if (!quiet) D.err = e.message || String(e); render(); return false;
+    if (work.cancel) return false;
+    S.work = null;
+    if (quiet) D.screen = "unlock"; else D.err = e.message || String(e);   // none of this session's keys fit: ask for one
+    render({ instant: true }); await rainEnd(); return false;
   }
-  if (work.cancel) { S.work = null; D.screen = back; render(); return false; }
+  if (work.cancel) return false;
   const name = D.file.fromText ? "decrypted.txt" : c.decryptedName(D.file.name);
   const img = c.imageType(out); const text = img ? null : c.asText(out);
   const item = { name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, mime: img || (text != null ? "text/plain" : ""), saved: false, time: timeNow() };
   S.hist.dec.unshift(item);
   D.result = item; D.file = null; D.info = null; D.text = ""; D.pass = ""; D.ids = ""; D.show = false; D.err = "";
-  S.work = null; D.screen = "done"; render(); return true;
+  S.work = null; D.screen = "done"; render({ instant: true }); await rainEnd(); return true;
 }
 function decDone() {
   const it = S.dec.result;
@@ -479,38 +503,35 @@ function decDone() {
     bottom(h("button", { class: "btn", type: "button", onclick: close }, "Done")));
 }
 
-/* ---------- Working (code rain) ---------- */
-// The work always shows for a moment, so it reads as a deliberate step and not a flicker.
-const MIN_WORK = () => reduced() ? 300 : 2000;
-function setWork(sub) { if (!S.work) return; S.work.sub = sub; const el = $("#worksub"); if (el) el.textContent = sub; }
-async function finishWork(t0) {
-  const left = MIN_WORK() - (performance.now() - t0); if (left > 0) await sleep(left);
-  if (!S.work || S.work.cancel) return;
-  const W = S.work, el = $(".work");
-  if (el) {
-    el.classList.add("finished"); if (stopRain && stopRain.slow) stopRain.slow();
-    const m = $("#workmeter"); if (m) { m.style.transition = "width .35s ease-out"; m.style.width = "100%"; }
-    const t = $(".work .h"); if (t) t.textContent = W.kind === "enc" ? "Locked" : "Unlocked";
-    $("#worksub").textContent = W.kind === "enc" ? "Encrypted and ready" : "Decrypted and ready";
-  }
-  await sleep(reduced() ? 150 : 750);
+/* ---------- Rain: the transition from step 2 to the result ---------- */
+// Tapping Encrypt or Decrypt pours code rain over the screen, the work happens behind it,
+// and the rain drains away to reveal the result. Only if the work takes a while (big files)
+// does a status line with Cancel appear. With Remove animations on, there's no rain at all.
+const Rain = { el: null, stop: null, timer: 0, say: null };
+function rainStart(text, onCancel) {
+  if (reduced()) return Promise.resolve();
+  const cv = h("canvas", { "aria-hidden": "true" });
+  const say = h("p", { class: "muted", style: "margin:0;color:var(--hi)" }, text);
+  const status = h("div", { class: "rainstatus", role: "status" }, say, h("button", { class: "btn", type: "button", onclick: onCancel }, "Cancel"));
+  const el = h("div", { class: "rainover" }, cv, status);
+  $("#app").append(el);
+  Rain.el = el; Rain.say = say; Rain.stop = startRain(cv);
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("cover")));
+  Rain.timer = setTimeout(() => status.classList.add("show"), 2000);
+  return sleep(430);
 }
-function working() {
-  const W = S.work;
-  const cv = reduced() ? null : h("canvas", { class: "rain", "aria-hidden": "true" });
-  const meter = h("span", { id: "workmeter" });
-  requestAnimationFrame(() => {
-    if (cv) stopRain = startRain(cv);
-    requestAnimationFrame(() => { meter.style.transition = `width ${MIN_WORK()}ms cubic-bezier(.3,.6,.3,1)`; meter.style.width = "92%"; });
-  });
-  const [s1, s2] = W.kind === "enc" ? ["unlock", "lock"] : ["lock", "unlock"];
-  const lockIcons = h("div", { class: "padlock", "aria-hidden": "true" }, icon(s1), icon(s2));
-  lockIcons.children[0].classList.add("s1"); lockIcons.children[1].classList.add("s2");
-  return h("div", { class: "screen" }, appBar(W.kind === "enc" ? "Encrypting" : "Decrypting"),
-    h("main", { class: "work", "aria-busy": "true" }, h("div", { class: "stage" }, cv, lockIcons),
-      h("h1", { class: "h" }, W.title), h("p", { class: "muted", id: "worksub" }, W.sub),
-      h("div", { class: "meter", role: "progressbar", "aria-label": W.title }, meter)),
-    bottom(h("button", { class: "btn", type: "button", style: "border:0", onclick: () => { W.cancel = true; snack("Cancelled"); } }, "Cancel")));
+function rainSay(text) { if (Rain.say) Rain.say.textContent = text; }
+async function rainEnd() {
+  const el = Rain.el; if (!el) return;
+  Rain.el = null; clearTimeout(Rain.timer);
+  el.classList.add("drain"); await sleep(540);
+  if (Rain.stop) Rain.stop(); el.remove();
+}
+function beginWork(kind) {
+  const work = { kind, cancel: false };
+  work.onCancel = () => { if (work.cancel) return; work.cancel = true; S.work = null; rainEnd(); syncBack(); snack("Cancelled"); };
+  S.work = work; syncBack();
+  return work;
 }
 
 /* ---------- Keys ---------- */
@@ -575,7 +596,7 @@ function keysScreen() {
     nav());
 }
 async function makeKey(name, pq) {
-  const k = await c.newKey(pq);
+  const k = await Crypto.newKey(pq);
   for (const other of S.keys) other.open = false;
   Object.assign(k, { n: ++keySeq, name: name || (keySeq === 1 ? "My key" : "Key " + keySeq), pq, created: new Date(), time: timeNow(), backedUp: false, showSecret: false, fresh: true, open: true });
   S.keys.unshift(k); S.sheet = null; S.tab = "keys"; render(); snack("Key made. Back up the secret key.");
@@ -656,12 +677,12 @@ function screen() {
   if (S.overlay === "about") return about();
   if (S.overlay === "licenses") return licenses();
   if (S.overlay === "keyhelp") return keyIntro(true);
-  if (S.tab === "enc") return ({ home: encHome, lock: encLock, working, done: encDone })[S.enc.screen]();
-  if (S.tab === "dec") return ({ home: decHome, unlock: decUnlock, working, done: decDone })[S.dec.screen]();
+  if (S.tab === "enc") return ({ home: encHome, lock: encLock, done: encDone })[S.enc.screen]();
+  if (S.tab === "dec") return ({ home: decHome, unlock: decUnlock, done: decDone })[S.dec.screen]();
   return keysScreen();
 }
 // Where a screen sits, so moving deeper pushes in from the right and going back slides out to the right.
-const DEPTH = { home: 0, lock: 1, unlock: 1, working: 2, done: 3 };
+const DEPTH = { home: 0, lock: 1, unlock: 1, done: 2 };
 function view() {
   if (S.overlay) return { ctx: "overlay", depth: S.overlay === "licenses" ? 2 : 1, key: "o/" + S.overlay };
   const scr = S.tab === "keys" ? "home" : S[S.tab].screen;
@@ -675,12 +696,11 @@ function direction(v, was) {
     if (v.ctx !== "overlay") return "back";
     return v.depth > was.depth ? "fwd" : "back";
   }
-  if (v.ctx !== was.ctx) return "fade";
+  if (v.ctx !== was.ctx) return null;   // switching tabs is instant
   return v.depth > was.depth ? "fwd" : "back";
 }
-function render() {
-  if (stopRain) { stopRain(); stopRain = null; }
-  const app = $("#app"), v = view(), dir = direction(v, lastView);
+function render(opts = {}) {
+  const app = $("#app"), v = view(), dir = opts.instant ? null : direction(v, lastView);
   app.querySelectorAll(".screen.leave").forEach(e => e.remove());      // finish any transition still running
   const cur = app.querySelector(".screen"), next = screen();
   if (cur && dir) {
@@ -700,23 +720,23 @@ function render() {
     const sh = sheet(); if (sh) app.append(sh);
     lastSheet = S.sheet;
   }
-  lastView = v; placeSnack();
-  try { N && N.setCanGoBack && N.setCanGoBack(canGoBack()); } catch {}
+  lastView = v; placeSnack(); syncBack();
 }
+function syncBack() { try { N && N.setCanGoBack && N.setCanGoBack(canGoBack()); } catch {} }
 function canGoBack() {
-  if (S.sheet || S.overlay) return true;
+  if (S.work || S.sheet || S.overlay) return true;
   if (S.tab === "enc") return S.enc.screen !== "home";
   if (S.tab === "dec") return S.dec.screen !== "home";
   return false;
 }
 // Android's back gesture (called by the app). Returns true if it went back inside Tyst.
 window.tystBack = () => {
+  if (S.work) { S.work.onCancel(); return true; }        // back during the rain cancels
   if (S.sheet) { S.sheet = null; render(); return true; }
   if (S.overlay === "licenses") { S.overlay = "about"; render(); return true; }
   if (S.overlay) { S.overlay = null; render(); return true; }
   const T = S.tab === "enc" ? S.enc : S.tab === "dec" ? S.dec : null;
   if (!T || T.screen === "home") return false;
-  if (T.screen === "working") { S.work && (S.work.cancel = true); return true; }
   T.screen = "home"; T.err = ""; render(); return true;
 };
 

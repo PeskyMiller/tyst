@@ -26,6 +26,10 @@ const result = await build({
 });
 const js = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
 
+// The encryption worker, bundled on its own and embedded as text; the page starts it from a blob: URL.
+const worker = await build({ entryPoints: [join(here, "src", "worker.js")], bundle: true, format: "iife", minify: true, target: "es2022", legalComments: "none", write: false });
+const workerScript = "window.TYST_WORKER=" + JSON.stringify(worker.outputFiles[0].text).replace(/</g, "\\u003c") + ";";
+
 // Licenses of every package that ends up in the bundle, plus the embedded fonts, for the in-app licenses screen.
 const bundled = new Set();
 for (const input of Object.keys(result.metafile.inputs)) {
@@ -57,7 +61,7 @@ const fonts = [
 
 const template = readFileSync(join(here, "src", "template.html"), "utf8");
 for (const ph of ["/*FONTS*/", "/*LICENSES*/", "/*BUNDLE*/"]) if (!template.includes(ph)) throw new Error(`template.html is missing ${ph}`);
-const html = template.replace("/*FONTS*/", () => fonts).replace("/*LICENSES*/", () => licenseScript).replace("/*BUNDLE*/", () => js);
+const html = template.replace("/*FONTS*/", () => fonts).replace("/*LICENSES*/", () => licenseScript + workerScript).replace("/*BUNDLE*/", () => js);
 
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, html);
