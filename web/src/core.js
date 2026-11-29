@@ -17,7 +17,7 @@ const RECIPIENT_KINDS = [["age1tagpq1", true], ["age1pq1", true], ["age1tag1", f
 export function checkRecipient(input) {
   const r = (input || "").trim();
   // The easy slip: pasting the secret half where the public half belongs. Say so plainly.
-  if (/^AGE-SECRET-KEY-/i.test(r)) return { secret: true, error: "That's a secret key. Never share it: anyone who has it can open your files. To use it yourself, add it under Keys › Add a key you have." };
+  if (/^AGE-SECRET-KEY-/i.test(r)) return { secret: true, error: "That's a secret key. Never share it: anyone who has it can open your files. To use it yourself, go to Keys › I already have a key." };
   if (/^AGE-PLUGIN-/i.test(r)) return { error: "That's a plugin key, not a public key. Use the age1… public key." };
   if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
   const kind = RECIPIENT_KINDS.find(([prefix]) => r.toLowerCase().startsWith(prefix));

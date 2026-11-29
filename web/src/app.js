@@ -147,7 +147,12 @@ const Crypto = (() => {
 
 /* ---------- snackbar ---------- */
 let snackTimer;
-function placeSnack() { $("#snack").classList.toggle("low", !!document.querySelector("#app .nav") && !!document.querySelector("#app .bottom")); }
+// Notifications sit just above whatever is at the bottom of the screen (buttons, tabs), however tall it is.
+function placeSnack() {
+  const cur = document.querySelector("#app .screen:not(.leave)");
+  const below = cur ? [...cur.querySelectorAll(":scope > .bottom, :scope > .nav")].reduce((a, e) => a + e.offsetHeight, 0) : 0;
+  $("#snack").style.bottom = (below + 12) + "px";
+}
 function snack(msg) {
   const el = $("#snack"); el.textContent = msg; el.classList.add("show"); placeSnack();
   clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), 3000);
@@ -625,6 +630,7 @@ function decDone() {
 }
 
 /* ---------- Keys ---------- */
+const haveKeyBtn = () => h("button", { class: "btn", type: "button", style: "border:0;margin-top:4px;min-height:44px", onclick: () => { S.sheet = { kind: "addkey" }; render(); } }, "I already have a key");
 function keyIntro(asHelp) {
   return h("div", { class: "screen" },
     asHelp ? appBar("How keys work", { back: () => { S.overlay = null; render(); } }) : appBar("Your keys", { action: aboutBtn() }),
@@ -636,7 +642,7 @@ function keyIntro(asHelp) {
         h("li", {}, h("span", { class: "num" }, "3"), h("span", {}, h("b", {}, "Open what they send"), h("span", {}, "Open their .age file in Decrypt. Your secret key unlocks it, and only yours can.")))),
       h("div", { class: "note" }, icon("info", true), h("span", {}, "Only locking your own files? You don't need a key. Use a passphrase in Encrypt."))),
     asHelp ? null : bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "Make my key"),
-      h("button", { class: "btn", type: "button", style: "border:0;margin-top:4px;min-height:44px", onclick: () => { S.sheet = { kind: "addkey" }; render(); } }, "I already have a key")),
+      haveKeyBtn()),
     asHelp ? null : nav());
 }
 function keyCard(k) {
@@ -681,7 +687,7 @@ function keysScreen() {
   return h("div", { class: "screen" }, appBar("Your keys", { action: help }),
     h("main", { class: "body" }, noticeBar(), S.keys.map(keyCard),
       h("p", { class: "muted" }, (S.keys.length > 1 ? "Tap a key to open or close it. " : "") + "When you decrypt a file locked to one of these keys, Tyst picks the key for you.")),
-    bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "New key")),
+    bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "New key"), haveKeyBtn()),
     nav());
 }
 async function makeKey(name, pq) {
@@ -708,7 +714,6 @@ function sheet() {
         opt("pq", "Strongest", "Recommended", "Post-quantum. Senders need Tyst or a recent version of age (1.3+).", true),
         opt("classic", "Most compatible", null, "Classic. Works with every version of age.")),
       h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: () => makeKey(name.value.trim(), document.querySelector('input[name="kt"]:checked').value === "pq") }, "Make key"),
-      h("button", { class: "btn", type: "button", onclick: () => { S.sheet = { kind: "addkey" }; render(); } }, icon("key", true), "I already have a key"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
   } else if (s.kind === "addkey") {
     const name = h("input", { id: "addname", type: "text", value: S.keys.length ? "Key " + (keySeq + 1) : "My key", autocapitalize: "words" });
