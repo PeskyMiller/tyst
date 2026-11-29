@@ -89,9 +89,10 @@ function toBase64(bytes) {
   for (let i = 0; i < bytes.length; i += step) s += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
   return btoa(s);
 }
-function fromBase64(b64) { const s = atob(b64); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; }
 const asBytes = d => typeof d === "string" ? new TextEncoder().encode(d) : d;
 const MAX_BYTES = 100 * 1024 * 1024;   // larger files don't fit through the bridge to Android reliably
+// A file this big would come out over MAX_BYTES once encrypted or decrypted, so Tyst couldn't save it.
+const tooBig = size => size > MAX_BYTES - 1024 * 1024;
 function saveFile(filename, data) {
   const bytes = asBytes(data);
   if (bytes.length > MAX_BYTES) return Promise.resolve(false);
@@ -318,15 +319,17 @@ function decodeIn(els) { if (reduced()) return; requestAnimationFrame(() => els.
 /* ---------- Encrypt ---------- */
 function encHome() {
   const E = S.enc;
-  const canGo = E.src === "file" ? E.files.length > 0 : E.text.length > 0;
+  const big = E.src === "file" ? E.files.filter(f => tooBig(f.size)) : [];
+  const canGo = (E.src === "file" ? E.files.length > 0 : E.text.length > 0) && !big.length;
   const goLabel = !canGo ? "Continue" : E.src === "file" ? "Continue with " + plural(E.files.length, "file", "files") : "Continue with text";
   const go = h("button", { class: "btn fill", type: "button", disabled: !canGo || null, onclick: () => { E.err = ""; E.screen = "lock"; render(); } }, goLabel);
   const addFiles = fs => { E.files.push(...fs.map(asFile)); S.histOpen.enc = null; S.notice = null; render(); };
   const content = E.src === "file"
     ? (E.files.length
       ? [readyBox("Ready to encrypt", `${plural(E.files.length, "file", "files")} · ${c.fmtBytes(E.files.reduce((a, f) => a + f.size, 0))}`,
-          h("div", { class: "list" }, E.files.map((f, i) => fileRow(f.name, c.fmtBytes(f.size), () => { E.files.splice(i, 1); render(); }, /\.(jpe?g|png|gif|webp|heic)$/i.test(f.name) ? "image" : "file"))),
-          h("label", { class: "addmore" }, icon("plus", true), "Add more", filePicker(addFiles, true)))]
+          h("div", { class: "list" }, E.files.map((f, i) => fileRow(f.name, c.fmtBytes(f.size) + (tooBig(f.size) ? " · too large" : ""), () => { E.files.splice(i, 1); render(); }, /\.(jpe?g|png|gif|webp|heic)$/i.test(f.name) ? "image" : "file", tooBig(f.size)))),
+          h("label", { class: "addmore" }, icon("plus", true), "Add more", filePicker(addFiles, true))),
+         big.length ? h("p", { class: "err", role: "alert" }, `Tyst can save files up to 100 MB, so it can't encrypt ${big.length === 1 ? big[0].name : "the files marked too large"}. Remove ${big.length === 1 ? "it" : "them"} to go on, or use age on a computer.`) : null]
       : [zone("Choose files", N ? "Opens Android's file picker" : "Or drop them here", addFiles, true),
          N ? h("p", { class: "muted" }, "You can also share files to Tyst from other apps.") : null])
     : [clearable(h("textarea", { id: "enctext", "aria-label": "Text to encrypt", placeholder: "Type or paste the text to encrypt", value: E.text, autocapitalize: "sentences", autocomplete: "off", autocorrect: "off", spellcheck: "false",
@@ -493,7 +496,8 @@ async function chooseDecFile(f) {
 }
 function decHome() {
   const D = S.dec;
-  const ready = D.src === "file" ? !!(D.file && D.info) : !!D.text.trim();
+  const big = D.src === "file" && D.file && tooBig(D.file.size);
+  const ready = D.src === "file" ? !!(D.file && D.info) && !big : !!D.text.trim();
   const go = h("button", { class: "btn fill", type: "button", disabled: !ready || null, onclick: decContinue }, "Continue");
   let content;
   if (D.src === "file") {
@@ -501,7 +505,7 @@ function decHome() {
       ? readyBox("Ready to decrypt", "1 file", h("div", { class: "pad" },
           fileRow(D.file.name, c.fmtBytes(D.file.size), () => { D.file = null; D.info = null; D.err = ""; render(); }, D.info ? "lock" : "warn"),
           D.info ? h("span", { class: "tag" }, icon("check", true), LOCK_TEXT[D.info]) : null,
-          h("p", { class: "err", role: "alert" }, D.err)))
+          h("p", { class: "err", role: "alert" }, big ? "This file is over 100 MB, so its decrypted version would be too large for Tyst to save. Decrypt it with age on a computer." : D.err)))
       : zone("Choose an .age file", N ? "Opens Android's file picker" : "Or drop it here", fs => chooseDecFile(asFile(fs[0])));
   } else {
     content = [clearable(h("textarea", { id: "dectext", "aria-label": "Encrypted text", placeholder: "-----BEGIN AGE ENCRYPTED FILE-----", value: D.text, spellcheck: "false", autocapitalize: "off", autocorrect: "off",
@@ -843,13 +847,21 @@ window.tystIncoming = list => {
   if (S.work) { snack("Finish or cancel first, then share again"); return; }
   const w = wipes;
   const files = [], failed = []; let text = null;
-  for (const x of list || []) {
-    if (x.text != null) text = x.text;
-    else if (x.data != null) files.push(asBytesFile(x.name, fromBase64(x.data)));
-    else failed.push(x.name);
-  }
   S.overlay = null; S.sheet = null;
   (async () => {
+    for (const x of list || []) {
+      if (x.text != null) { text = x.text; continue; }
+      if (!x.url) { failed.push(x.name); continue; }
+      try {
+        // The app hands the file over at a one-time private address, as raw bytes.
+        const r = await fetch(x.url);
+        if (!r.ok) throw new Error();
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        if (x.size >= 0 && bytes.length !== x.size) { bytes.fill(0); throw new Error(); }   // cut short: never use part of a file
+        files.push(asBytesFile(x.name, bytes));
+      } catch { failed.push(x.name); }
+    }
+    if (w !== wipes) { for (const f of files) f.bytes.fill(0); return; }
     const checked = await Promise.all(files.map(async f => { const b = await f.read(); try { c.detectLock(b); return true; } catch { return false; } }));
     if (w !== wipes) return;
     const discard = () => { for (const f of files) f.bytes.fill(0); };
@@ -881,7 +893,7 @@ window.tystIncoming = list => {
       }
       render();
     }
-    if (failed.length) snack(`Couldn't open ${plural(failed.length, "file", "files")}: too large (over 50 MB) or unreadable`);
+    if (failed.length) snack(`Couldn't open ${plural(failed.length, "file", "files")}: too large (over 100 MB) or unreadable`);
   })();
 };
 

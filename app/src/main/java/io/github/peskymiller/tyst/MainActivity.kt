@@ -43,10 +43,11 @@ import android.window.OnBackInvokedDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -94,6 +95,10 @@ class MainActivity : Activity() {
     private var webGone = false
     private var wipes = 0                        // goes up with every wipe, so late results from before are dropped
     private val incomingWorker = Executors.newSingleThreadExecutor()
+
+    // Files shared to Tyst, waiting for the page to fetch them: each under a random, one-time address.
+    private class Incoming(val uri: Uri, val limit: Long)
+    private val incoming = ConcurrentHashMap<String, Incoming>()
 
     // The last secret Tyst copied (as a hash), so it can take it off the clipboard again, and only that.
     private var secretClipHash: ByteArray? = null
@@ -187,6 +192,7 @@ class MainActivity : Activity() {
             // Block every request that isn't for the page itself (belt and braces: there is no internet permission anyway).
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return blocked()
+                if (url.startsWith(INCOMING_URL)) return serveIncoming(url.removePrefix(INCOMING_URL))
                 return if (url == PAGE_URL || url.startsWith("data:") || url.startsWith("blob:")) null else blocked()
             }
         }
@@ -280,6 +286,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(wipeLater)
         SharedFilesProvider.clear()
         pendingIncoming.clear()
+        incoming.clear()
         pendingSave?.let { it.bytes.fill(0); notifySaved(it.id, false) }
         pendingSave = null
         filePickerCallback?.onReceiveValue(null)
@@ -468,23 +475,26 @@ class MainActivity : Activity() {
         setIntent(Intent())   // handled; don't handle it twice
         val wipesAtStart = wipes
         incomingWorker.execute {   // one share at a time
+            // The page fetches each file as raw bytes from a one-time address (see serveIncoming), which is
+            // far lighter than pushing it through as text: the file is never copied here.
             val items = JSONArray()
             var total = 0L
             for (uri in uris.take(MAX_INCOMING_FILES)) {
                 val name = cleanName(displayName(uri) ?: "shared-file")
                 val known = sizeOf(uri)
-                val bytes = if (known != null && known > MAX_INCOMING_BYTES - total) null else try {
-                    contentResolver.openInputStream(uri)?.use { readAtMost(it, MAX_INCOMING_BYTES - total) }
-                } catch (e: Exception) { null }
-                if (bytes == null) {
-                    items.put(JSONObject().put("name", name).put("error", "too large or unreadable"))
+                if (known != null && known > MAX_INCOMING_BYTES - total) {
+                    items.put(JSONObject().put("name", name).put("error", "too large"))
                     continue
                 }
-                total += bytes.size
-                items.put(JSONObject().put("name", name).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
-                bytes.fill(0)
+                val token = newToken()
+                incoming[token] = Incoming(uri, MAX_INCOMING_BYTES - total)
+                total += known ?: 0
+                items.put(JSONObject().put("name", name).put("url", INCOMING_URL + token).put("size", known ?: -1))
             }
-            if (uris.isEmpty() && text != null) items.put(JSONObject().put("text", text))
+            if (uris.isEmpty() && text != null) {
+                if (text.length > MAX_INCOMING_TEXT) items.put(JSONObject().put("name", "shared text").put("error", "too large"))
+                else items.put(JSONObject().put("text", text))
+            }
             val json = items.toString()
             runOnUiThread {
                 if (wipes != wipesAtStart) return@runOnUiThread   // Tyst wiped meanwhile: drop it
@@ -519,19 +529,32 @@ class MainActivity : Activity() {
         }
     } catch (e: Exception) { null } ?: uri.lastPathSegment
 
-    /** Reads the whole stream, or returns null if it's bigger than [limit] bytes. */
-    private fun readAtMost(input: InputStream, limit: Long): ByteArray? {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        var size = 0L
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            size += n
-            if (size > limit) return null
-            out.write(buffer, 0, n)
+    private fun newToken(): String {
+        val bytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Hands one shared file to the page, streamed straight from the app that shared it. Each address works
+     * once. Nothing outside Tyst can reach it: the page's own requests are the only ones that get here.
+     */
+    private fun serveIncoming(token: String): WebResourceResponse {
+        val item = incoming.remove(token) ?: return blocked()
+        val input = try { contentResolver.openInputStream(item.uri) } catch (e: Exception) { null } ?: return blocked()
+        val headers = mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store")
+        return WebResourceResponse("application/octet-stream", null, 200, "OK", headers, AtMost(input, item.limit))
+    }
+
+    /** Fails the read once more than [limit] bytes have come through. */
+    private class AtMost(private val input: InputStream, private val limit: Long) : InputStream() {
+        private var count = 0L
+        private fun counted(n: Int): Int {
+            if (n > 0) { count += n; if (count > limit) throw java.io.IOException("too large") }
+            return n
         }
-        return out.toByteArray()
+        override fun read(): Int { val b = input.read(); if (b >= 0) counted(1); return b }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = counted(input.read(b, off, len))
+        override fun close() = input.close()
     }
 
     // ---- Back gesture ----
@@ -651,7 +674,10 @@ class MainActivity : Activity() {
         private const val REQUEST_SAVE = 2
         private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
         private const val MAX_INCOMING_FILES = 20
-        private const val MAX_INCOMING_BYTES = 50L * 1024 * 1024    // 50 MB in total per share: more doesn't fit through the bridge reliably
+        private const val MAX_INCOMING_BYTES = 100L * 1024 * 1024   // 100 MB in total per share, the most Tyst can save again
+        private const val MAX_INCOMING_TEXT = 1024 * 1024
+        // Google reserves this address for apps' own local content: it never reaches the internet.
+        private const val INCOMING_URL = "https://appassets.androidplatform.net/tyst-shared/"
         private const val MAX_OUT_BASE64 = 140 * 1024 * 1024          // about 100 MB of file, as base64 from the page
         private const val WIPE_AFTER_MS = 60_000L
         private const val CLEAR_CLIP_AFTER_MS = 60_000L

@@ -60,3 +60,15 @@ can never show partly decrypted content.
 Known limits added by this review: Gradle's dependency checksums were recorded on first use (they are
 compared on every build, but weren't checked against signatures), and without `taskAffinity=""` task
 hijacking remains possible on older, unpatched Android versions.
+
+## Change in 0.8.7: how shared files reach the page
+
+Files shared to Tyst (or opened with it) used to be pushed into the page as text, which needed several
+copies in memory and limited them to 50 MB. Now the app gives each file a random, one-time address under
+`https://appassets.androidplatform.net/tyst-shared/` (an address Google reserves for apps' own local content),
+and the page fetches it as raw bytes. The app answers that request itself, streaming from the app that
+shared the file; the request never leaves the phone, and Tyst still has no internet permission. Each address
+works once and is forgotten on wipe. The page's Content-Security-Policy allows a fetch to that one path and
+nothing else, and a file that arrives shorter than its stated size is thrown away rather than used in part.
+Files of up to 100 MB can now come in, the same as can go out, and Tyst warns before encrypting or decrypting
+anything that would come out too large to save.
