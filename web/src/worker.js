@@ -11,6 +11,6 @@ self.onmessage = async ({ data: { id, op, args } }) => {
     else throw new Error("Unknown operation " + op);
     self.postMessage({ id, ok: true, result }, result instanceof Uint8Array ? [result.buffer] : []);
   } catch (e) {
-    self.postMessage({ id, ok: false, error: (e && e.message) || String(e) });
+    self.postMessage({ id, ok: false, error: (e && e.message) || String(e), noMatch: !!(e && e.noMatch) });
   }
 };

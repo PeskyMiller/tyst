@@ -4,17 +4,23 @@ import * as age from "age-encryption";
 
 const ARMOR_BEGIN = "-----BEGIN AGE ENCRYPTED FILE-----";
 
+// Secret keys are Bech32, so case doesn't matter; the library wants upper case.
 export function parseIdentities(text) {
-  return text.split(/\r?\n/).map(l => l.trim()).filter(l => /^AGE-SECRET-KEY-/.test(l));
+  return text.split(/\r?\n/).map(l => l.trim()).filter(l => /^AGE-SECRET-KEY-/i.test(l)).map(l => l.toUpperCase());
 }
+
+// The kinds of public key Tyst encrypts to, longest prefix first, and whether each is post-quantum.
+// Anything else is refused, so a new kind can't slip past the mixing check below.
+const RECIPIENT_KINDS = [["age1tagpq1", true], ["age1pq1", true], ["age1tag1", false], ["age1", false]];
 
 // Checks one public key. Returns { key, pq } or { error } with a message for people.
 export function checkRecipient(input) {
   const r = (input || "").trim();
   if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
-  if (!r.startsWith("age1")) return { error: "That isn't a public key. Public keys start with age1." };
+  const kind = RECIPIENT_KINDS.find(([prefix]) => r.toLowerCase().startsWith(prefix));
+  if (!kind) return { error: "That isn't a public key. Public keys start with age1." };
   try { new age.Encrypter().addRecipient(r); } catch { return { error: "That public key isn't valid. Check that you copied all of it." }; }
-  return { key: r, pq: r.startsWith("age1pq1") };
+  return { key: r, pq: kind[1] };
 }
 
 // opts: { passphrase } or { recipients: [...] }. data: Uint8Array or string. Returns armored text.
@@ -51,12 +57,30 @@ export function stanzaTypes(raw) {
   return [...(end > 0 ? head.slice(0, end) : head).matchAll(/\n-> (\S+)/g)].map(m => m[1]);
 }
 
-// How a file is locked: "pass", "pq" (post-quantum key) or "key" (classic key). Also returns the binary file.
+// Stanza types of classic (not post-quantum) keys. A file locked to any of these is only as strong as that key.
+const CLASSIC_STANZAS = ["X25519", "p256tag", "piv-p256", "ssh-ed25519", "ssh-rsa"];
+const isPQStanza = t => /mlkem/i.test(t);
+
+// How a file is locked: "pass", "pq" (only post-quantum keys), "mixed" (post-quantum and classic keys)
+// or "key" (classic keys). Also returns the binary file.
 export function detectLock(input) {
   const raw = toBinary(input);
   const types = stanzaTypes(raw);
-  return { lock: types.includes("scrypt") ? "pass" : types.includes("mlkem768x25519") ? "pq" : "key", raw };
+  if (types.includes("scrypt")) return { lock: "pass", raw };
+  const pq = types.some(isPQStanza), classic = types.some(t => CLASSIC_STANZAS.includes(t));
+  return { lock: pq && classic ? "mixed" : pq ? "pq" : "key", raw };
 }
+
+// scrypt needs 128 × 8 × 2^logN bytes of memory: 2^19 is 512 MB, about what a phone can spare.
+// age writes 18; the library itself stops at 20, which needs 1 GB and can crash the app.
+const MAX_SCRYPT_LOG_N = 19;
+function scryptLogN(raw) {
+  const m = /\n-> scrypt \S+ (\d+)/.exec(new TextDecoder("latin1").decode(raw.slice(0, 16384)));
+  return m ? Number(m[1]) : null;
+}
+
+// Wrong passphrase or none of the keys match: the caller may ask for another one.
+const noMatch = message => Object.assign(new Error(message), { noMatch: true });
 
 // input: Uint8Array, binary or armored. opts: { passphrase?, identities: [...] }
 export async function decryptAny(input, opts) {
@@ -65,6 +89,7 @@ export async function decryptAny(input, opts) {
   if (!opts.passphrase && !ids.length) throw new Error("Enter the passphrase or a secret key.");
   const types = stanzaTypes(raw);
   if (types.includes("scrypt") && !opts.passphrase) throw new Error("This file is locked with a passphrase, not a key. Enter the passphrase.");
+  if (types.includes("scrypt") && scryptLogN(raw) > MAX_SCRYPT_LOG_N) throw new Error("This file's passphrase protection needs more memory than a phone can spare. Open it with age on a computer.");
   if (types.length && !types.includes("scrypt") && !ids.length) throw new Error("This file is locked to a key, not a passphrase. Paste the secret key.");
   const d = new age.Decrypter();
   if (opts.passphrase) d.addPassphrase(opts.passphrase);
@@ -75,9 +100,10 @@ export async function decryptAny(input, opts) {
   catch (err) {
     const m = String(err && err.message || err);
     if (/no identity matched/i.test(m)) {
-      if (types.includes("scrypt")) throw new Error("Wrong passphrase.");
-      if (types.includes("mlkem768x25519") && !ids.some(i => i.startsWith("AGE-SECRET-KEY-PQ-"))) throw new Error("This file is locked to a post-quantum key (AGE-SECRET-KEY-PQ-…). The key you entered doesn't match.");
-      throw new Error("None of the secret keys you entered match this file.");
+      if (types.includes("scrypt")) throw noMatch("Wrong passphrase.");
+      const pqOnly = types.some(isPQStanza) && !types.some(t => CLASSIC_STANZAS.includes(t));
+      if (pqOnly && !ids.some(i => i.startsWith("AGE-SECRET-KEY-PQ-"))) throw noMatch("This file is locked to a post-quantum key (AGE-SECRET-KEY-PQ-…). The key you entered doesn't match.");
+      throw noMatch("None of the secret keys you entered match this file.");
     }
     throw new Error("Couldn't decrypt: the file looks damaged or incomplete. (" + m + ")");
   }
@@ -116,9 +142,13 @@ export function suggestPassphrase(groups = 6, len = 4) {
   return out.join("-");
 }
 
+// A few of the passphrases attackers try first. Not a strength meter: just the obvious ones.
+const COMMON = /^(password|passw0rd|passord|lösenord|losenord|salasana|kodeord|qwerty|qwertz|azerty|asdf|letmein|iloveyou|welcome|admin|secret|hemlig|test|abc|1q2w3e|0?1?2?3?4?5?6?7?8?9?0?)+\d*[!.]?$/i;
+
 export function passHint(p, generated) {
   if (!p) return { level: "none", text: "There's no way to recover a forgotten passphrase." };
   if (generated) return { level: "ok", text: "Strong · about 118 bits of randomness" };
+  if (/^(.)\1*$/.test(p) || COMMON.test(p)) return { level: "bad", text: "This is one of the first things anyone would try. Generate one instead." };
   if (p.length < 8) return { level: "bad", text: "Too short. Anyone with the file could guess it." };
   if (p.length < 14) return { level: "warn", text: "Short passphrases can be guessed offline. Generate one instead?" };
   return { level: "ok", text: "Long enough, as long as it isn't a common phrase." };

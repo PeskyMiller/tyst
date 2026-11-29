@@ -95,3 +95,51 @@ test("checkRecipient accepts real keys and explains bad ones", async () => {
   assert.match(c.checkRecipient("hello").error, /start with age1/);
   assert.match(c.checkRecipient(k.pub.slice(0, -3)).error, /isn't valid/);
 });
+
+// From the security review: hybrid "tag" post-quantum keys must count as post-quantum.
+test("tag post-quantum keys can't be mixed with classic keys", async () => {
+  const W = new URL("../node_modules/", import.meta.url).href;
+  const { ml_kem768 } = await import(W + "@noble/post-quantum/ml-kem.js");
+  const { p256 } = await import(W + "@noble/curves/nist.js");
+  const { bech32 } = await import(W + "@scure/base/index.js");
+  const b = new Uint8Array(1249);
+  b.set(ml_kem768.keygen().publicKey); b.set(p256.getPublicKey(p256.utils.randomSecretKey(), false), 1184);
+  const tagpq = bech32.encode("age1tagpq", bech32.toWords(b), false);
+  assert.equal(c.checkRecipient(tagpq).pq, true);
+  const classic = await c.newKey(false), pq = await c.newKey(true);
+  await assert.rejects(c.encryptArmored("x", { recipients: [tagpq, classic.pub] }), /can't be mixed/);
+  await c.encryptArmored("x", { recipients: [tagpq, pq.pub] });   // both post-quantum: fine
+  assert.match(c.checkRecipient("age1zzz").error, /isn't valid/);
+  assert.match(c.checkRecipient("hello").error, /start with age1/);
+});
+
+test("files locked to post-quantum and classic keys are labelled as mixed", async () => {
+  const classic = await c.newKey(false), pq = await c.newKey(true);
+  const only = enc(await c.encryptArmored("x", { recipients: [pq.pub] }));
+  assert.equal(c.detectLock(only).lock, "pq");
+  // The library refuses to make a mixed file, so build one header by hand from two real files.
+  const a = c.dearmor(await c.encryptArmored("x", { recipients: [classic.pub] }));
+  const head = new TextDecoder("latin1").decode(a);
+  const pqStanza = new TextDecoder("latin1").decode(c.dearmor(await c.encryptArmored("x", { recipients: [pq.pub] }))).split("\n---")[0].split("\n").slice(1).join("\n");
+  const mixed = new TextEncoder().encode(head.replace("\n-> X25519", "\n" + pqStanza + "\n-> X25519"));
+  assert.equal(c.detectLock(mixed).lock, "mixed");
+});
+
+test("passphrase files that need too much memory are refused before scrypt runs", async () => {
+  const raw = new TextDecoder("latin1").decode(c.dearmor(await c.encryptArmored("x", { passphrase: PASS })));
+  const heavy = new Uint8Array([...raw.replace(/(\n-> scrypt \S+ )18/, "$120")].map(ch => ch.charCodeAt(0)));
+  await assert.rejects(c.decryptAny(heavy, { passphrase: PASS }), /more memory than a phone/);
+});
+
+test("no-match errors are marked so the app can ask for another key", async () => {
+  const k = await c.newKey(false), other = await c.newKey(false);
+  const keyed = enc(await c.encryptArmored("x", { recipients: [k.pub] }));
+  await assert.rejects(c.decryptAny(keyed, { identities: [other.id] }), e => e.noMatch === true);
+  await assert.rejects(c.decryptAny(enc("-----BEGIN AGE ENCRYPTED FILE-----\nzz\n-----END AGE ENCRYPTED FILE-----"), { identities: [other.id] }), e => !e.noMatch);
+  assert.deepEqual(c.parseIdentities(k.id.toLowerCase()), [k.id]);
+});
+
+test("obvious passphrases are flagged", () => {
+  for (const p of ["password", "Password1!", "aaaaaaaa", "12345678", "qwerty123", "lösenord2024"]) assert.equal(c.passHint(p).level, "bad", p);
+  assert.notEqual(c.passHint("correct horse battery staple").level, "bad");
+});

@@ -3,22 +3,30 @@ package io.github.peskymiller.tyst
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -28,7 +36,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.provider.OpenableColumns
-import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
@@ -52,6 +59,9 @@ import java.io.InputStream
  *
  * The page can't load anything from the internet: the app has no INTERNET permission, and every request
  * that isn't for the page itself is blocked below as well.
+ *
+ * Nothing outlives the session. Tyst wipes everything (results, keys, shared files, its own clipboard
+ * entries) when the screen turns off, after a minute in the background, and when you back out of it.
  */
 class MainActivity : Activity() {
 
@@ -61,8 +71,16 @@ class MainActivity : Activity() {
     private var pageReady = false
     private val pendingIncoming = mutableListOf<String>()
     private var canGoBack = false
-    private var backRegistered = false
-    private var backCallback: Any? = null   // an OnBackInvokedCallback on Android 13+
+    private val handler = Handler(Looper.getMainLooper())
+    private val wipeLater = Runnable { wipe() }
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) = wipe()
+    }
+
+    // The last secret Tyst copied, so it can take it off the clipboard again (and only that).
+    private var secretClipStamp: Long? = null
+    private var secretClipAt = 0L
+    private val clearClipLater = Runnable { clearSecretClip(onlyIfExpired = false) }
 
     private class PendingSave(val id: String, val bytes: ByteArray)
 
@@ -70,7 +88,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        clearSharedFiles()
+        File(cacheDir, "shared").deleteRecursively()   // versions before 0.8 wrote shared files here
 
         // Keep secrets out of screenshots, screen recordings and the recent-apps overview.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
@@ -85,8 +103,13 @@ class MainActivity : Activity() {
         }
 
         val background = Color.rgb(1, 4, 2)
-        web = WebView(this)
+        web = PrivateWebView(this)
         web.setBackgroundColor(background)
+        // Keep typed secrets away from autofill services and from Android's "content capture" features.
+        web.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        if (Build.VERSION.SDK_INT >= 30) web.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        // Ignore taps while another app draws over Tyst (tapjacking).
+        web.filterTouchesWhenObscured = true
         val root = FrameLayout(this)
         root.setBackgroundColor(background)
         root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -107,6 +130,7 @@ class MainActivity : Activity() {
             javaScriptEnabled = true          // the page is a JavaScript program
             domStorageEnabled = false         // nothing is stored between sessions
             allowFileAccess = false           // no access to the phone's files (the page's own assets still load)
+            allowContentAccess = false        // nor to other apps' content:// files
             cacheMode = WebSettings.LOAD_NO_CACHE
             setSupportZoom(false)
             setSupportMultipleWindows(false)
@@ -121,6 +145,14 @@ class MainActivity : Activity() {
                 pageReady = true
                 pendingIncoming.forEach { deliverIncoming(it) }
                 pendingIncoming.clear()
+            }
+
+            // If the page's process crashes (usually out of memory), start fresh instead of closing Tyst.
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                pageReady = false   // the page is gone; there's nothing to call in it
+                wipe()
+                recreate()
+                return true
             }
 
             // The page never navigates anywhere: stay on it. (The GitHub link goes through Bridge.openRepo.)
@@ -159,7 +191,43 @@ class MainActivity : Activity() {
 
         web.addJavascriptInterface(Bridge(), "TystNative")
         web.loadUrl(PAGE_URL)
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { onBack() }
+        }
+        val screenOffFilter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, screenOffFilter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(screenOff, screenOffFilter)
+
         handleIncoming(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        handler.removeCallbacks(wipeLater)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) handler.postDelayed(wipeLater, WIPE_AFTER_MS)
+    }
+
+    // Android only lets an app look at the clipboard while it has focus, so a secret that should have
+    // been cleared while Tyst was in the background is cleared as soon as Tyst is back.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) clearSecretClip(onlyIfExpired = true)
+    }
+
+    /** Forgets everything from this session, in the page and here. */
+    private fun wipe() {
+        handler.removeCallbacks(wipeLater)
+        SharedFilesProvider.clear()
+        pendingIncoming.clear()
+        pendingSave?.let { it.bytes.fill(0); notifySaved(it.id, false) }
+        pendingSave = null
+        clearSecretClip(onlyIfExpired = false)
+        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe()", null)
     }
 
     // Tyst is already open and something new is shared to it.
@@ -183,6 +251,15 @@ class MainActivity : Activity() {
                     clip.description.extras = PersistableBundle().apply { putBoolean(EXTRA_IS_SENSITIVE, true) }
                 }
                 clipboard.setPrimaryClip(clip)
+                handler.removeCallbacks(clearClipLater)
+                if (sensitive) {
+                    // Remember which clip is ours, then take it off the clipboard after a minute.
+                    secretClipStamp = clipboard.primaryClipDescription?.timestamp
+                    secretClipAt = System.currentTimeMillis()
+                    handler.postDelayed(clearClipLater, CLEAR_CLIP_AFTER_MS)
+                } else {
+                    secretClipStamp = null
+                }
             }
             return true
         }
@@ -198,7 +275,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun share(filename: String, base64: String): Boolean {
             val bytes = try { Base64.decode(base64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { return false }
-            shareFile(cleanName(filename), bytes)
+            runOnUiThread { shareFile(cleanName(filename), bytes) }
             return true
         }
 
@@ -217,10 +294,7 @@ class MainActivity : Activity() {
         /** The page says whether Android's back gesture should go back a screen inside it. */
         @JavascriptInterface
         fun setCanGoBack(value: Boolean) {
-            runOnUiThread {
-                canGoBack = value
-                updateBackHandling()
-            }
+            runOnUiThread { canGoBack = value }
         }
 
         /** Opens Tyst's GitHub page in the browser. The address is fixed here, so the page can't open anything else. */
@@ -247,34 +321,41 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---- Sharing out: write the file to the private cache, then hand it to Android's share sheet ----
+    // ---- Sharing out: the file stays in memory (see SharedFilesProvider) and goes to Android's share sheet ----
 
     private fun shareFile(name: String, bytes: ByteArray) {
-        Thread {
-            val dir = SharedFilesProvider.sharedDir(cacheDir).apply { mkdirs() }
-            val ok = try { File(dir, name).writeBytes(bytes); true } catch (e: Exception) { false }
-            if (!ok) return@Thread
-            runOnUiThread {
-                val uri = SharedFilesProvider.uriFor(name)
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = mimeTypeFor(name)
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri(name, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivity(Intent.createChooser(send, null))
-            }
-        }.start()
+        val uri = SharedFilesProvider.add(name, bytes)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mimeTypeFor(name)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(send, null))
     }
 
-    private fun clearSharedFiles() {
-        SharedFilesProvider.sharedDir(cacheDir).listFiles()?.forEach { it.delete() }
+    // ---- Clipboard ----
+
+    private fun clearSecretClip(onlyIfExpired: Boolean) {
+        val stamp = secretClipStamp ?: return
+        if (onlyIfExpired && System.currentTimeMillis() - secretClipAt < CLEAR_CLIP_AFTER_MS) return
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        // Null while Tyst is in the background (Android 10+): try again when it's back.
+        val now = try { clipboard.primaryClipDescription } catch (e: SecurityException) { null } ?: return
+        if (now.timestamp == stamp) {
+            if (Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip()
+            else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+        }
+        secretClipStamp = null   // cleared, or the user has copied something else since
+        handler.removeCallbacks(clearClipLater)
     }
 
     // ---- Sharing in: files or text another app shared to Tyst ----
 
     private fun handleIncoming(intent: Intent?) {
         if (intent == null) return
+        // Reopened from Recents after Android closed Tyst: that share was already handled.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val uris = mutableListOf<Uri>()
         var text: String? = null
         when (intent.action) {
@@ -285,6 +366,9 @@ class MainActivity : Activity() {
             Intent.ACTION_SEND_MULTIPLE -> uris.addAll(streamListExtra(intent))
             else -> return
         }
+        // Only other apps' content:// files. A file:// address or Tyst's own provider would make Tyst
+        // read its own private files on another app's behalf.
+        uris.retainAll { it.scheme == ContentResolver.SCHEME_CONTENT && it.authority != SharedFilesProvider.AUTHORITY }
         if (uris.isEmpty() && text.isNullOrEmpty()) return
         setIntent(Intent())   // handled; don't handle it twice
         Thread {
@@ -349,24 +433,18 @@ class MainActivity : Activity() {
         web.evaluateJavascript("window.tystBack && window.tystBack()", null)
     }
 
-    private fun updateBackHandling() {
-        if (Build.VERSION.SDK_INT < 33) return   // older Android uses onBackPressed below
-        val callback = (backCallback as? OnBackInvokedCallback)
-            ?: OnBackInvokedCallback { goBackInPage() }.also { backCallback = it }
-        if (canGoBack && !backRegistered) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-            backRegistered = true
-        } else if (!canGoBack && backRegistered) {
-            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
-            backRegistered = false
+    // Back steps through the page's screens. On the first screen it closes Tyst for real (wiping
+    // everything and leaving Recents), instead of Android's default of keeping it in the background.
+    private fun onBack() {
+        if (canGoBack) goBackInPage() else {
+            wipe()
+            finishAndRemoveTask()
         }
     }
 
     @Deprecated("Android 13+ uses OnBackInvokedCallback; this handles older versions")
     @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        if (canGoBack) goBackInPage() else super.onBackPressed()
-    }
+    override fun onBackPressed() = onBack()
 
     private fun startSave(id: String, name: String, bytes: ByteArray) {
         pendingSave?.let { notifySaved(it.id, false) }
@@ -437,8 +515,10 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         filePickerCallback?.onReceiveValue(null)
         filePickerCallback = null
+        handler.removeCallbacksAndMessages(null)
+        unregisterReceiver(screenOff)
+        SharedFilesProvider.clear()
         web.destroy()
-        clearSharedFiles()
         super.onDestroy()
     }
 
@@ -453,11 +533,17 @@ class MainActivity : Activity() {
         private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
         private const val MAX_INCOMING_FILES = 20
         private const val MAX_INCOMING_BYTES = 100L * 1024 * 1024   // 100 MB in total per share
+        private const val WIPE_AFTER_MS = 60_000L
+        private const val CLEAR_CLIP_AFTER_MS = 60_000L
 
-        /** A file name without folder parts or odd characters, never empty. */
+        /**
+         * A file name without folder parts, odd characters or a leading dot, never empty. Direction controls
+         * (like right-to-left override) are removed, because they can disguise a file's real extension.
+         */
         fun cleanName(name: String): String {
             val base = name.substringAfterLast('/').substringAfterLast('\\')
-                .replace(Regex("[\\u0000-\\u001f\"*:<>?|]"), "_").trim().take(200)
+                .replace(Regex("[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]"), "")
+                .replace(Regex("[\\u0000-\\u001f\"*:<>?|]"), "_").trim().trimStart('.').take(200)
             return base.ifEmpty { "tyst-file" }
         }
 
@@ -469,5 +555,17 @@ class MainActivity : Activity() {
                 else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
             }
         }
+    }
+}
+
+/**
+ * A WebView that asks the keyboard not to learn from anything typed in it (Gboard and others call this
+ * incognito mode), so passphrases and secret text don't turn up as suggestions elsewhere.
+ */
+private class PrivateWebView(context: Context) : WebView(context) {
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val connection = super.onCreateInputConnection(outAttrs)
+        outAttrs.imeOptions = outAttrs.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        return connection
     }
 }
