@@ -350,6 +350,7 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Android 13+ uses OnBackInvokedCallback; this handles older versions")
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (canGoBack) goBackInPage() else super.onBackPressed()
     }

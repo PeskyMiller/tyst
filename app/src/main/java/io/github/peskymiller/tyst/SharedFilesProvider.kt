@@ -45,13 +45,14 @@ class SharedFilesProvider : ContentProvider() {
         val file = fileFor(uri) ?: return null
         val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val cursor = MatrixCursor(columns)
-        cursor.addRow(columns.map {
+        val row: Array<Any?> = columns.map<String, Any?> {
             when (it) {
                 OpenableColumns.DISPLAY_NAME -> file.name
                 OpenableColumns.SIZE -> file.length()
                 else -> null
             }
-        }.toTypedArray())
+        }.toTypedArray()
+        cursor.addRow(row)
         return cursor
     }
 
