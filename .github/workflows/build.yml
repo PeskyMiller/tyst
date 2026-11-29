@@ -48,11 +48,8 @@ jobs:
       - name: Set up Gradle (and check the Gradle wrapper is genuine)
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
 
-      - name: TEMPORARY - write Gradle checksums
-        run: |
-          ./gradlew --no-daemon --write-verification-metadata sha256 assembleDebug assembleRelease
-          echo "ZIPSHA $(sha256sum ~/.gradle/wrapper/dists/gradle-8.14.3-bin/*/gradle-8.14.3-bin.zip | cut -d' ' -f1)"
-          gzip -9c gradle/verification-metadata.xml | base64 -w0 | fold -w 3000 | sed 's/^/VMETA /'
+      - name: TEMPORARY - Gradle checksum
+        run: echo "ZIPSHA $(curl -fsSL https://services.gradle.org/distributions/gradle-8.14.3-bin.zip.sha256)"
 
       - name: Build the app (a debug build for testing, and an unsigned release build to check it shrinks correctly)
         run: ./gradlew --no-daemon assembleDebug assembleRelease
