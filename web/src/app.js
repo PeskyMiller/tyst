@@ -196,6 +196,8 @@ function clearable(ta, onclear) {
 function readyBox(title, detail, ...kids) {
   return h("section", { class: "ready", "aria-label": title }, h("div", { class: "rh" }, h("span", {}, title), h("span", { class: "muted" }, detail)), kids);
 }
+// The note goes away as soon as you start something new, so an old one can't be mistaken for news.
+function clearNotice() { if (!S.notice) return; S.notice = null; document.querySelectorAll("#app .notice").forEach(e => e.remove()); }
 // What Tyst wants you to know when you come back, such as that it wiped everything.
 function noticeBar() {
   if (!S.notice) return null;
@@ -319,7 +321,7 @@ function encHome() {
   const canGo = E.src === "file" ? E.files.length > 0 : E.text.length > 0;
   const goLabel = !canGo ? "Continue" : E.src === "file" ? "Continue with " + plural(E.files.length, "file", "files") : "Continue with text";
   const go = h("button", { class: "btn fill", type: "button", disabled: !canGo || null, onclick: () => { E.err = ""; E.screen = "lock"; render(); } }, goLabel);
-  const addFiles = fs => { E.files.push(...fs.map(asFile)); S.histOpen.enc = null; render(); };
+  const addFiles = fs => { E.files.push(...fs.map(asFile)); S.histOpen.enc = null; S.notice = null; render(); };
   const content = E.src === "file"
     ? (E.files.length
       ? [readyBox("Ready to encrypt", `${plural(E.files.length, "file", "files")} · ${c.fmtBytes(E.files.reduce((a, f) => a + f.size, 0))}`,
@@ -328,7 +330,7 @@ function encHome() {
       : [zone("Choose files", N ? "Opens Android's file picker" : "Or drop them here", addFiles, true),
          N ? h("p", { class: "muted" }, "You can also share files to Tyst from other apps.") : null])
     : [clearable(h("textarea", { id: "enctext", "aria-label": "Text to encrypt", placeholder: "Type or paste the text to encrypt", value: E.text, autocapitalize: "sentences", autocomplete: "off", autocorrect: "off", spellcheck: "false",
-        oninput: e => { E.text = e.target.value; go.disabled = !E.text; go.textContent = E.text ? "Continue with text" : "Continue"; } }), () => { E.text = ""; render(); $("#enctext").focus(); })];
+        oninput: e => { clearNotice(); E.text = e.target.value; go.disabled = !E.text; go.textContent = E.text ? "Continue with text" : "Continue"; } }), () => { E.text = ""; render(); $("#enctext").focus(); })];
   return h("div", { class: "screen" }, brandBar(aboutBtn()),
     h("main", { class: "body" }, noticeBar(), h("h1", { class: "h" }, "What do you want to encrypt?"),
       seg("What to encrypt", E.src, [["file", "Files"], ["text", "Text"]], v => { E.src = v; render(); }),
@@ -485,7 +487,7 @@ async function chooseDecFile(f) {
     const bytes = await f.read();
     if (w !== wipes) return;
     const { lock, raw } = c.detectLock(bytes);
-    D.file = { name: f.name, size: f.size, raw }; D.info = lock;
+    D.file = { name: f.name, size: f.size, raw }; D.info = lock; S.notice = null;
   } catch (e) { D.file = { name: f.name, size: f.size, raw: null }; D.info = null; D.err = e.message || String(e); }
   render();
 }
@@ -503,7 +505,7 @@ function decHome() {
       : zone("Choose an .age file", N ? "Opens Android's file picker" : "Or drop it here", fs => chooseDecFile(asFile(fs[0])));
   } else {
     content = [clearable(h("textarea", { id: "dectext", "aria-label": "Encrypted text", placeholder: "-----BEGIN AGE ENCRYPTED FILE-----", value: D.text, spellcheck: "false", autocapitalize: "off", autocorrect: "off",
-      oninput: e => { D.text = e.target.value; go.disabled = !D.text.trim(); } }), () => { D.text = ""; D.err = ""; render(); }),
+      oninput: e => { clearNotice(); D.text = e.target.value; go.disabled = !D.text.trim(); } }), () => { D.text = ""; D.err = ""; render(); }),
       h("div", { class: "chips" }, h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.text = t; render(); } else snack("The clipboard is empty"); } }, icon("paste", true), "Paste")),
       h("p", { class: "err", role: "alert" }, D.err)];
   }
@@ -682,7 +684,7 @@ async function makeKey(name, pq) {
   if (w !== wipes) return;
   for (const other of S.keys) other.open = false;
   Object.assign(k, { n: ++keySeq, name: name || (keySeq === 1 ? "My key" : "Key " + keySeq), pq, created: new Date(), time: timeNow(), backedUp: false, showSecret: false, fresh: true, open: true });
-  S.keys.unshift(k); S.sheet = null; S.tab = "keys"; render(); snack("Key made. Back up the secret key.");
+  S.keys.unshift(k); S.sheet = null; S.notice = null; S.tab = "keys"; render(); snack("Key made. Back up the secret key.");
 }
 
 /* ---------- sheets ---------- */
@@ -884,7 +886,7 @@ window.tystIncoming = list => {
 };
 
 /* ---------- wipe: called by the app when the phone locks, after a minute in the background, and on close ---------- */
-const WIPED = { locked: "Tyst wiped everything when the phone locked.", away: "Tyst wiped everything after a minute in the background." };
+const WIPED = { locked: "when the phone locked.", away: "after a minute in the background." };
 window.tystWipe = reason => {
   wipes++;
   if (S.work) { S.work.cancel = true; busyStop(); }
@@ -896,7 +898,7 @@ window.tystWipe = reason => {
   for (const f of S.enc.files) if (f.bytes) f.bytes.fill(0);
   Object.assign(S, fresh(), { tab: S.tab });
   keySeq = 0;
-  S.notice = WIPED[reason] || "Tyst wiped everything.";
+  S.notice = `Tyst wiped everything at ${timeNow()}, ` + (WIPED[reason] || "as it closed.");
   for (const el of document.querySelectorAll("input,textarea")) el.value = "";
   render({ instant: true });
 };
@@ -905,7 +907,7 @@ const RESTARTED = {
   background: "Android closed Tyst in the background, so everything from before is gone.",
   crashed: "Tyst ran out of memory and started again, so everything from before is gone. Try a smaller file.",
 };
-window.tystNotice = kind => { if (RESTARTED[kind]) { S.notice = RESTARTED[kind]; render({ instant: true }); } };
+window.tystNotice = kind => { if (RESTARTED[kind]) { S.notice = `${timeNow()}: ${RESTARTED[kind]}`; render({ instant: true }); } };
 
 /* ---------- keyboard: hide the navigation bar while typing ---------- */
 const isField = el => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["file", "radio"].includes(el.type)));
