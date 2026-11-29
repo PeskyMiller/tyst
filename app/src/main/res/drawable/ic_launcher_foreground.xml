@@ -1,24 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tyst icon: a closed box with a keyhole, in phosphor green. 108x108 canvas, artwork inside the 66dp safe zone. -->
+<!-- Tyst icon by PeskyMiller: a close-up of the Amiga-style logo. The 72x72 artwork sits in the middle of the
+     108x108 canvas, inside the area every launcher mask keeps. Also used as the themed (monochrome) icon. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- lid -->
-    <path
-        android:strokeColor="#39FF6A"
-        android:strokeWidth="3.5"
-        android:strokeLineJoin="round"
-        android:pathData="M29,32 L79,32 L79,41 L29,41 Z" />
-    <!-- body -->
-    <path
-        android:strokeColor="#39FF6A"
-        android:strokeWidth="3.5"
-        android:strokeLineJoin="round"
-        android:pathData="M33,41 L75,41 L75,77 L33,77 Z" />
-    <!-- keyhole -->
-    <path
-        android:fillColor="#39FF6A"
-        android:pathData="M54,50 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0 M51.2,54 L56.8,54 L58.5,67 L49.5,67 Z" />
+    <group android:translateX="18" android:translateY="18">
+        <clip-path android:pathData="M0,0h72v72h-72z" />
+        <path android:fillColor="#39FF6A" android:pathData="M43.7238 54.0141H45.6969L52.8802 72.5813H50.9071L43.7238 54.0141Z" />
+        <path android:fillColor="#39FF6A" android:pathData="M14.6599 54.0141H16.6329L23.8162 72.5813H21.8432L14.6599 54.0141Z" />
+        <path android:fillColor="#39FF6A" android:pathData="M58.2558 22.3097H60.2289L67.4121 40.8769H65.4391L58.2558 22.3097Z" />
+        <path android:fillColor="#39FF6A" android:pathData="M45.9332 40.8769H43.972L51.1552 22.3097H53.1046L45.9332 40.8769Z" />
+        <path android:fillColor="#39FF6A" android:pathData="M29.1919 22.3097H31.1649L38.3482 40.8769H36.3752L29.1919 22.3097Z" />
+        <path android:fillColor="#39FF6A" android:pathData="M0.127911 22.3097H2.10095L9.28423 40.8769H7.3112L0.127911 22.3097Z" />
+        <path android:fillColor="#39FF6A" android:pathData="M60.4651 9.17244H58.5039L65.6872 -9.39477H67.6366L60.4651 9.17244Z" />
+        <path android:fillColor="#39FF6A" android:pathData="M43.7238 -9.39477H45.6969L52.8802 9.17244H50.9071L43.7238 -9.39477Z" />
+        <path android:fillColor="#39FF6A" android:pathData="M39.128 9.47778H28.294V7.70444H39.128V9.47778Z" />
+    </group>
 </vector>
