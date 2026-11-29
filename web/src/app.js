@@ -106,7 +106,7 @@ async function pasteText() {
 
 /* ---------- snackbar ---------- */
 let snackTimer;
-function placeSnack() { const el = $("#snack"); el.classList.toggle("low", !!document.querySelector("#app .nav") && !!document.querySelector("#app .bottom")); el.classList.toggle("fab", !!document.querySelector("#app .fab")); }
+function placeSnack() { const el = $("#snack"); el.classList.toggle("low", !!document.querySelector("#app .nav") && !!document.querySelector("#app .bottom")); el.classList.toggle("overfab", !!document.querySelector("#app .fab")); }
 function snack(msg) {
   const el = $("#snack"); el.textContent = msg; el.classList.add("show"); placeSnack();
   clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), 3000);
@@ -114,20 +114,41 @@ function snack(msg) {
 
 /* ---------- animations ---------- */
 const GLYPHS = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン0123456789$#%&*+=<>";
+// Smooth code rain: characters sit on a grid and stay crisp; each column's head moves at its own
+// speed every frame, and its trail fades continuously behind it, so the motion reads as fluid.
 function startRain(cv) {
-  const cx = cv.getContext("2d"); const fs = 16; let cols = [], W = 0, H = 0, raf = 0, last = 0;
-  const size = () => { const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height; cv.width = W * d; cv.height = H * d; cx.setTransform(d, 0, 0, d, 0, 0); cols = Array.from({ length: Math.ceil(W / fs) }, () => Math.random() * -H / fs); cx.fillStyle = "#010402"; cx.fillRect(0, 0, W, H); };
-  const step = () => {
-    cx.fillStyle = "rgba(1,4,2,.14)"; cx.fillRect(0, 0, W, H); cx.font = fs + "px VT323, monospace";
-    for (let i = 0; i < cols.length; i++) {
-      const y = cols[i] * fs; cx.fillStyle = Math.random() < .05 ? "#d9ffe3" : "#39ff6a";
-      cx.fillText(GLYPHS[Math.random() * GLYPHS.length | 0], i * fs, y);
-      cols[i] = y > H && Math.random() > .97 ? 0 : cols[i] + 1;
-    }
+  const cx = cv.getContext("2d"), fs = 15, T = 16;   // cell size, trail length in cells
+  let cols = [], W = 0, H = 0, raf = 0, last = 0, slow = 1;
+  const glyph = () => GLYPHS[Math.random() * GLYPHS.length | 0];
+  const reset = (col, top) => { col.y = top ? -Math.random() * H * .6 : Math.random() * H * 1.2 - H * .2; col.v = 140 + Math.random() * 160; col.g = new Map(); };
+  const size = () => {
+    const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height;
+    cv.width = W * d; cv.height = H * d; cx.setTransform(d, 0, 0, d, 0, 0);
+    cols = Array.from({ length: Math.floor(W / fs) }, () => { const col = {}; reset(col, false); return col; });
   };
-  const loop = t => { if (t - last > 50) { step(); last = t; } raf = requestAnimationFrame(loop); };
+  const loop = t => {
+    const dt = Math.min(48, last ? t - last : 16) / 1000; last = t;
+    cx.fillStyle = "#010402"; cx.fillRect(0, 0, W, H);
+    cx.font = fs + "px VT323, monospace"; cx.textBaseline = "top";
+    for (let i = 0; i < cols.length; i++) {
+      const col = cols[i]; col.y += col.v * slow * dt;
+      const pos = col.y / fs, head = Math.floor(pos), frac = pos - head;
+      for (let k = 0; k < T; k++) {
+        const cell = head - k; if (cell < 0) break;
+        if (!col.g.has(cell) || Math.random() < .004) col.g.set(cell, glyph());
+        const a = Math.max(0, 1 - (k + frac) / T);
+        cx.fillStyle = k === 0 ? `rgba(217,255,227,${.6 + .4 * (1 - frac)})` : `rgba(57,255,106,${a * .9})`;
+        cx.fillText(col.g.get(cell), i * fs, cell * fs);
+      }
+      if (col.g.size > T * 2) for (const key of col.g.keys()) { if (key < head - T) col.g.delete(key); }
+      if ((head - T) * fs > H) reset(col, true);
+    }
+    raf = requestAnimationFrame(loop);
+  };
   size(); raf = requestAnimationFrame(loop);
-  return () => cancelAnimationFrame(raf);
+  const stop = () => cancelAnimationFrame(raf);
+  stop.slow = () => { slow = .2; };
+  return stop;
 }
 let stopRain = null;
 // "Decode" effect: random characters settle into the final text, left to right.
@@ -157,7 +178,7 @@ function brandBar(action) {
 function stepBar(title, step, back) {
   return [
     appBar(h("div", { class: "t" }, h("div", { class: "name" }, title), h("div", { class: "step" }, step)), { back }),
-    h("div", { class: "steps", "aria-hidden": "true" }, h("span", { class: "on" }), h("span", { class: "on" })),
+    h("div", { class: "steps", "aria-hidden": "true" }, h("span", { class: "on" }), h("span", { class: "on grow" })),
   ];
 }
 const aboutBtn = () => h("button", { class: "ib", type: "button", "aria-label": "About Tyst", onclick: () => { S.overlay = "about"; render(); } }, icon("info"));
@@ -289,21 +310,20 @@ async function runEncrypt() {
   }
   const sources = E.src === "file" ? E.files.slice() : [{ name: "message.txt", size: E.text.length, text: E.text }];
   const summary = opts.passphrase != null ? "Locked with a passphrase" : `Locked to ${plural(opts.recipients.length, "key", "keys")}`;
-  const work = { kind: "enc", title: E.src === "file" ? "Encrypting " + plural(sources.length, "file", "files") : "Encrypting text", sub: "", frac: 0, cancel: false };
+  const work = { kind: "enc", title: E.src === "file" ? "Encrypting " + plural(sources.length, "file", "files") : "Encrypting text", sub: "", cancel: false };
   S.work = work; E.screen = "working"; render();
   const t0 = performance.now(); const items = [];
   try {
     for (let i = 0; i < sources.length; i++) {
       if (work.cancel) throw new Error("cancel");
-      const src = sources[i]; setWork(`${src.text != null ? "Text" : src.name} · ${i + 1} of ${sources.length}`, i / sources.length);
+      const src = sources[i]; setWork(sources.length > 1 ? `${src.name} · ${i + 1} of ${sources.length}` : src.text != null ? "Text" : src.name);
       const data = src.text != null ? src.text : await src.read();
       let armored;
       try { armored = await c.encryptArmored(data, opts); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
       items.push({ name: src.name + ".age", srcName: src.name, isText: src.text != null, armored, bytes: c.dearmor(armored), lockedWith: summary, saved: false, copied: false, time: timeNow(),
         cmd: opts.passphrase != null ? `age -p -o "${src.name}.age" "${src.name}"` : `age -r <key> -o "${src.name}.age" "${src.name}"` });
     }
-    setWork("Done", 1);
-    const left = 700 - (performance.now() - t0); if (left > 0 && !reduced()) await sleep(left);
+    await finishWork(t0);
     if (work.cancel) throw new Error("cancel");
   } catch (e) {
     S.work = null; E.screen = "lock"; E.err = e.message === "cancel" ? "" : (e.message || String(e)); render(); return;
@@ -421,14 +441,13 @@ async function runDecrypt(opts, quiet) {
     if (opts.passphrase != null && !opts.passphrase) { D.err = "Enter the passphrase."; render(); return false; }
     if (opts.identities && !opts.identities.length) { D.err = "Paste a secret key. It starts with AGE-SECRET-KEY-."; render(); return false; }
   }
-  const work = { kind: "dec", title: "Decrypting", sub: D.file.fromText ? "Pasted text" : D.file.name, frac: .3, cancel: false };
+  const work = { kind: "dec", title: "Decrypting", sub: D.file.fromText ? "Pasted text" : D.file.name, cancel: false };
   const back = D.screen;
   S.work = work; D.screen = "working"; render();
   const t0 = performance.now(); let out;
   try {
     out = await c.decryptAny(D.file.raw, opts);
-    setWork(work.sub, 1);
-    const left = 700 - (performance.now() - t0); if (left > 0 && !reduced()) await sleep(left);
+    if (!work.cancel) await finishWork(t0);
   } catch (e) {
     S.work = null; D.screen = quiet ? back : "unlock"; if (!quiet) D.err = e.message || String(e); render(); return false;
   }
@@ -461,19 +480,37 @@ function decDone() {
 }
 
 /* ---------- Working (code rain) ---------- */
-function setWork(sub, frac) {
-  if (!S.work) return; S.work.sub = sub; S.work.frac = frac;
-  const s = $("#worksub"), m = $("#workmeter"); if (s) s.textContent = sub; if (m) m.style.width = Math.round(frac * 100) + "%";
+// The work always shows for a moment, so it reads as a deliberate step and not a flicker.
+const MIN_WORK = () => reduced() ? 300 : 2000;
+function setWork(sub) { if (!S.work) return; S.work.sub = sub; const el = $("#worksub"); if (el) el.textContent = sub; }
+async function finishWork(t0) {
+  const left = MIN_WORK() - (performance.now() - t0); if (left > 0) await sleep(left);
+  if (!S.work || S.work.cancel) return;
+  const W = S.work, el = $(".work");
+  if (el) {
+    el.classList.add("finished"); if (stopRain && stopRain.slow) stopRain.slow();
+    const m = $("#workmeter"); if (m) { m.style.transition = "width .35s ease-out"; m.style.width = "100%"; }
+    const t = $(".work .h"); if (t) t.textContent = W.kind === "enc" ? "Locked" : "Unlocked";
+    $("#worksub").textContent = W.kind === "enc" ? "Encrypted and ready" : "Decrypted and ready";
+  }
+  await sleep(reduced() ? 150 : 750);
 }
 function working() {
   const W = S.work;
   const cv = reduced() ? null : h("canvas", { class: "rain", "aria-hidden": "true" });
-  if (cv) requestAnimationFrame(() => { stopRain = startRain(cv); });
+  const meter = h("span", { id: "workmeter" });
+  requestAnimationFrame(() => {
+    if (cv) stopRain = startRain(cv);
+    requestAnimationFrame(() => { meter.style.transition = `width ${MIN_WORK()}ms cubic-bezier(.3,.6,.3,1)`; meter.style.width = "92%"; });
+  });
+  const [s1, s2] = W.kind === "enc" ? ["unlock", "lock"] : ["lock", "unlock"];
+  const lockIcons = h("div", { class: "padlock", "aria-hidden": "true" }, icon(s1), icon(s2));
+  lockIcons.children[0].classList.add("s1"); lockIcons.children[1].classList.add("s2");
   return h("div", { class: "screen" }, appBar(W.kind === "enc" ? "Encrypting" : "Decrypting"),
-    h("main", { class: "work", "aria-busy": "true" }, cv,
+    h("main", { class: "work", "aria-busy": "true" }, h("div", { class: "stage" }, cv, lockIcons),
       h("h1", { class: "h" }, W.title), h("p", { class: "muted", id: "worksub" }, W.sub),
-      h("div", { class: "meter", role: "progressbar", "aria-label": W.title }, h("span", { id: "workmeter", style: `width:${Math.round(W.frac * 100)}%` }))),
-    bottom(h("button", { class: "btn", type: "button", style: "border:0", onclick: () => { W.cancel = true; snack("Cancelling…"); } }, "Cancel")));
+      h("div", { class: "meter", role: "progressbar", "aria-label": W.title }, meter)),
+    bottom(h("button", { class: "btn", type: "button", style: "border:0", onclick: () => { W.cancel = true; snack("Cancelled"); } }, "Cancel")));
 }
 
 /* ---------- Keys ---------- */
@@ -499,11 +536,15 @@ function keyCard(k) {
     const ok = how === "copy" ? await copyText(k.id, true) : await saveFile((k.name || "key").replace(/[^\w.-]+/g, "-").toLowerCase() + ".txt", c.keyFile(k, k.created));
     if (ok) { k.backedUp = true; snack(how === "copy" ? "Secret key copied. Paste it into your password manager." : "Key file saved"); render(); } else snack(how === "copy" ? "Copying is blocked here" : "Not saved");
   };
-  return h("div", { class: "card" },
-    h("div", { class: "head" }, h("div", { class: "rt" }, h("div", { class: "n", style: "font-size:17px;color:var(--hi);font-weight:600" }, k.name),
+  const card = h("div", { class: "card" + (k.open ? " open" : "") });
+  const toggle = () => { k.open = !k.open; card.classList.toggle("open", k.open); head.setAttribute("aria-expanded", String(k.open)); };
+  const head = h("button", { class: "kh", type: "button", "aria-expanded": String(!!k.open), onclick: toggle },
+    h("div", { class: "rt" }, h("div", { class: "n", style: "font-size:17px;color:var(--hi);font-weight:600" }, k.name),
       h("div", { class: "d" }, (k.pq ? "Post-quantum" : "Classic") + " · made " + k.time)),
-      h("button", { class: "ib", type: "button", "aria-label": "More options for " + k.name, onclick: () => { S.sheet = { kind: "keyopts", k }; render(); } }, icon("more"))),
-    h("div", { class: "pad" },
+    k.backedUp ? h("span", { class: "tag" }, icon("check", true), "Backed up") : h("span", { class: "tag warn" }, icon("warn", true), "Not backed up"),
+    h("span", { class: "chev" }, icon("chev")));
+  card.append(head, h("div", { class: "acc" }, h("div", {},
+    h("div", { class: "pad", style: "padding-top:4px" },
       h("div", { class: "btns" }, icon("unlock"), h("b", { style: "color:var(--hi)" }, "Public key"), h("span", { class: "tag" }, "Safe to share")),
       h("p", { class: "muted", style: "color:var(--ink)" }, "Give this to people who want to send you files. It can lock files for you, but can't open anything."),
       pubEl,
@@ -518,7 +559,10 @@ function keyCard(k) {
       k.backedUp ? h("span", { class: "tag" }, icon("check", true), "Backed up") : h("span", { class: "tag warn" }, icon("warn", true), "Not backed up yet"),
       h("div", { class: "btns" },
         h("button", { class: "btn tonal", type: "button", onclick: () => backup("copy") }, "Copy to password manager"),
-        h("button", { class: "btn", type: "button", onclick: () => backup("file") }, "Save as file"))));
+        h("button", { class: "btn", type: "button", onclick: () => backup("file") }, "Save as file"),
+        h("span", { style: "flex:1" }),
+        h("button", { class: "ib", type: "button", "aria-label": "More options for " + k.name, onclick: () => { S.sheet = { kind: "keyopts", k }; render(); } }, icon("more")))))));
+  return card;
 }
 function keysScreen() {
   if (!S.keys.length) return keyIntro(false);
@@ -526,13 +570,14 @@ function keysScreen() {
   return h("div", { class: "screen" }, appBar("Your keys", { action: help }),
     h("div", { class: "wrapfab" },
       h("main", { class: "body" }, S.keys.map(keyCard),
-        h("p", { class: "muted" }, "When you decrypt a file locked to one of these keys, Tyst picks the key for you.")),
+        h("p", { class: "muted" }, (S.keys.length > 1 ? "Tap a key to open or close it. " : "") + "When you decrypt a file locked to one of these keys, Tyst picks the key for you.")),
       h("button", { class: "fab", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, icon("plus"), "New key")),
     nav());
 }
 async function makeKey(name, pq) {
   const k = await c.newKey(pq);
-  Object.assign(k, { n: ++keySeq, name: name || (keySeq === 1 ? "My key" : "Key " + keySeq), pq, created: new Date(), time: timeNow(), backedUp: false, showSecret: false, fresh: true });
+  for (const other of S.keys) other.open = false;
+  Object.assign(k, { n: ++keySeq, name: name || (keySeq === 1 ? "My key" : "Key " + keySeq), pq, created: new Date(), time: timeNow(), backedUp: false, showSecret: false, fresh: true, open: true });
   S.keys.unshift(k); S.sheet = null; S.tab = "keys"; render(); snack("Key made. Back up the secret key.");
 }
 
@@ -615,14 +660,47 @@ function screen() {
   if (S.tab === "dec") return ({ home: decHome, unlock: decUnlock, working, done: decDone })[S.dec.screen]();
   return keysScreen();
 }
-let lastKey = "";
+// Where a screen sits, so moving deeper pushes in from the right and going back slides out to the right.
+const DEPTH = { home: 0, lock: 1, unlock: 1, working: 2, done: 3 };
+function view() {
+  if (S.overlay) return { ctx: "overlay", depth: S.overlay === "licenses" ? 2 : 1, key: "o/" + S.overlay };
+  const scr = S.tab === "keys" ? "home" : S[S.tab].screen;
+  return { ctx: S.tab, depth: DEPTH[scr], key: S.tab + "/" + scr };
+}
+let lastView = null, lastSheet = null;
+function direction(v, was) {
+  if (!was || v.key === was.key || reduced()) return null;
+  if (v.ctx === "overlay" || was.ctx === "overlay") {
+    if (v.ctx === "overlay" && was.ctx !== "overlay") return "fwd";
+    if (v.ctx !== "overlay") return "back";
+    return v.depth > was.depth ? "fwd" : "back";
+  }
+  if (v.ctx !== was.ctx) return "fade";
+  return v.depth > was.depth ? "fwd" : "back";
+}
 function render() {
   if (stopRain) { stopRain(); stopRain = null; }
-  const key = [S.tab, S.overlay, S.tab === "enc" ? S.enc.screen : S.tab === "dec" ? S.dec.screen : ""].join("/");
-  const sc = $("#app .body"); const keepScroll = key === lastKey && sc ? sc.scrollTop : 0;
-  $("#app").replaceChildren(screen(), sheet() || "");
-  const nb = $("#app .body"); if (nb) nb.scrollTop = keepScroll;
-  lastKey = key; placeSnack();
+  const app = $("#app"), v = view(), dir = direction(v, lastView);
+  app.querySelectorAll(".screen.leave").forEach(e => e.remove());      // finish any transition still running
+  const cur = app.querySelector(".screen"), next = screen();
+  if (cur && dir) {
+    cur.classList.add("leave", "out-" + dir); next.classList.add("in-" + dir);
+    cur.after(next);
+    setTimeout(() => cur.remove(), 460);
+    next.addEventListener("animationend", () => next.classList.remove("in-" + dir), { once: true });
+  } else {
+    const keep = cur && lastView && v.key === lastView.key ? (cur.querySelector(".body") || {}).scrollTop || 0 : 0;
+    if (cur) cur.replaceWith(next); else app.prepend(next);
+    const nb = next.querySelector(".body"); if (nb && keep) nb.scrollTop = keep;
+  }
+  // bottom sheet: animate in when it opens, out when it closes, and leave it alone otherwise
+  if (S.sheet !== lastSheet) {
+    const old = app.querySelector(".scrim:not(.closing)");
+    if (old) { old.classList.add("closing"); setTimeout(() => old.remove(), reduced() ? 0 : 380); }
+    const sh = sheet(); if (sh) app.append(sh);
+    lastSheet = S.sheet;
+  }
+  lastView = v; placeSnack();
   try { N && N.setCanGoBack && N.setCanGoBack(canGoBack()); } catch {}
 }
 function canGoBack() {
