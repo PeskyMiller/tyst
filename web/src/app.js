@@ -1,315 +1,678 @@
+// Tyst's user interface: a small single-page app with Android-style screens.
+//
+//   Encrypt tab:  home (what) -> lock (passphrase or keys) -> working -> done
+//   Decrypt tab:  home (what) -> unlock (only what the file needs) -> working -> done
+//   Keys tab:     an explanation until you make a key, then your keys
+//   Overlays:     About, Open-source licenses, How keys work
+//
+// Nothing is stored. Results made this session are listed on each tab's first screen
+// until Tyst closes.
 import * as c from "./core.js";
 
+/* ---------- tiny helpers ---------- */
 const $ = s => document.querySelector(s);
 function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (v === true) el.setAttribute(k, ""); else if (v !== false && v != null) el.setAttribute(k, v);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else if (v === true) el.setAttribute(k, "");
+    else el.setAttribute(k, v);
   }
-  for (const k of kids.flat()) if (k != null) el.append(k.nodeType ? k : String(k));
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
   return el;
 }
-
-const S = { tab: "enc", encSrc: "file", encMethod: "pass", decSrc: "file", encFiles: [], decFiles: [], encOut: [], decOut: [], keys: [] };
-let dl = null, dlState = "pending";
-
-/* ---------- tabs and toggles ---------- */
-function setTab(t) {
-  if (S.tab !== t) window.scrollTo(0, 0);
-  S.tab = t;
-  for (const b of document.querySelectorAll("[data-tab]")) b.setAttribute("aria-selected", b.dataset.tab === t);
-  for (const p of document.querySelectorAll("[data-panel]")) p.hidden = p.dataset.panel !== t;
-}
-for (const b of document.querySelectorAll("[data-tab]")) b.addEventListener("click", () => setTab(b.dataset.tab));
-
-function bindSeg(name, onchange) {
-  for (const b of document.querySelectorAll(`[data-seg="${name}"] button`)) b.addEventListener("click", () => {
-    for (const o of b.parentElement.children) o.setAttribute("aria-pressed", o === b);
-    onchange(b.dataset.v);
-  });
-}
-function setSeg(name, v) { for (const o of document.querySelectorAll(`[data-seg="${name}"] button`)) o.setAttribute("aria-pressed", o.dataset.v === v); }
-function showWhen() {
-  $("#encFileBox").hidden = S.encSrc !== "file"; $("#encTextBox").hidden = S.encSrc !== "text";
-  $("#encPassBox").hidden = S.encMethod !== "pass"; $("#encKeyBox").hidden = S.encMethod !== "keys";
-  $("#decFileBox").hidden = S.decSrc !== "file"; $("#decTextBox").hidden = S.decSrc !== "text";
-  cliHints();
-}
-bindSeg("encSrc", v => { S.encSrc = v; showWhen(); });
-bindSeg("encMethod", v => { S.encMethod = v; showWhen(); checkEnc(); });
-bindSeg("decSrc", v => { S.decSrc = v; showWhen(); });
-
-/* ---------- file pickers ---------- */
-for (const ev of ["dragover", "drop"]) window.addEventListener(ev, e => { if (!e.target.closest || !e.target.closest(".zone")) e.preventDefault(); });
-function dropzone(zoneSel, inputSel, list, render) {
-  const z = $(zoneSel), inp = $(inputSel);
-  inp.addEventListener("change", () => { list.push(...inp.files); inp.value = ""; render(); });
-  z.addEventListener("dragover", e => { e.preventDefault(); z.classList.add("over"); });
-  z.addEventListener("dragleave", () => z.classList.remove("over"));
-  z.addEventListener("drop", e => { e.preventDefault(); z.classList.remove("over"); list.push(...e.dataTransfer.files); render(); });
-}
-function fileList(sel, list, render) {
-  const ul = $(sel); ul.replaceChildren(...list.map((f, i) => h("li", {},
-    h("span", { class: "fn" }, f.name), h("span", { class: "sz" }, c.fmtBytes(f.size)),
-    h("button", { class: "x", type: "button", "aria-label": "Remove " + f.name, onclick: () => { list.splice(i, 1); render(); } }, "×"))));
-  ul.hidden = !list.length;
-}
-const renderEncFiles = () => { fileList("#encList", S.encFiles, renderEncFiles); cliHints(); };
-const renderDecFiles = () => { fileList("#decList", S.decFiles, renderDecFiles); cliHints(); };
-dropzone("#encZone", "#encInput", S.encFiles, renderEncFiles);
-dropzone("#decZone", "#decInput", S.decFiles, renderDecFiles);
-
-/* ---------- show / hide secrets ---------- */
-for (const b of document.querySelectorAll("[data-reveal]")) b.addEventListener("click", () => {
-  const ids = b.dataset.reveal.split(","); const show = b.getAttribute("aria-pressed") !== "true";
-  for (const id of ids) document.getElementById(id).type = show ? "text" : "password";
-  b.setAttribute("aria-pressed", show); b.textContent = show ? "Hide" : "Show";
-});
-$("#copyPass").addEventListener("click", async () => {
-  const inp = $("#pass1"), btn = $("#copyPass"), v = inp.value;
-  if (!v) { $("#encHint").textContent = "Nothing to copy yet. Type a passphrase or tap Suggest."; $("#encHint").className = "hint warn"; return; }
-  if (await copyText(v, true)) { btn.textContent = "Copied"; setTimeout(() => (btn.textContent = "Copy"), 2000); }
-  else {
-    inp.type = "text"; inp.focus(); inp.select();
-    $("#encHint").textContent = "Copying is blocked in this view. The passphrase is selected: long-press it to copy."; $("#encHint").className = "hint warn";
-  }
-});
-$("#suggest").addEventListener("click", () => {
-  const p = c.suggestPassphrase(); $("#pass1").value = p; $("#pass2").value = p;
-  $("#pass1").type = "text"; $("#pass2").type = "text";
-  const r = document.querySelector('[data-reveal="pass1,pass2"]'); r.setAttribute("aria-pressed", "true"); r.textContent = "Hide";
-  checkEnc();
-});
-
-/* ---------- validation hints ---------- */
-function checkEnc() {
-  const msg = $("#encHint"); msg.textContent = ""; msg.className = "hint";
-  if (S.encMethod === "pass") {
-    const a = $("#pass1").value, b = $("#pass2").value;
-    if (a && b && a !== b) { msg.textContent = "The two passphrases don't match."; msg.className = "hint bad"; }
-    else if (a && a.length < 12) { msg.textContent = "Short passphrases can be guessed offline. Try Suggest for a strong one."; msg.className = "hint warn"; }
-  } else {
-    const r = c.parseRecipients($("#recips").value);
-    const pq = r.filter(x => x.startsWith("age1pq1")).length;
-    if (pq && pq < r.length) { msg.textContent = "Post-quantum and classic keys can't be mixed in one file."; msg.className = "hint bad"; }
-  }
-}
-for (const id of ["pass1", "pass2", "recips"]) $("#" + id).addEventListener("input", () => { checkEnc(); cliHints(); });
-
-/* ---------- equivalent age commands ---------- */
-function cliHints() {
-  const f = S.encSrc === "file" ? (S.encFiles[0] ? S.encFiles[0].name : "notes.txt") : "message.txt";
-  const q = s => /^[\w.\-\/]+$/.test(s) ? s : `"${s.replace(/(["\\$`])/g, "\\$1")}"`;
-  const r = c.parseRecipients($("#recips").value)[0];
-  $("#encCli").textContent = S.encMethod === "pass"
-    ? `age -p -a -o ${q(f + ".age.txt")} ${q(f)}`
-    : `age -a -r ${r ? (r.length > 30 ? r.slice(0, 18) + "…" : r) : "age1…"} -o ${q(f + ".age.txt")} ${q(f)}`;
-  const g = S.decSrc === "file" && S.decFiles[0] ? S.decFiles[0].name : "notes.txt.age.txt";
-  const hasKey = c.parseIdentities($("#ids").value).length;
-  $("#decCli").textContent = `age -d ${hasKey ? "-i key.txt " : ""}-o ${q(c.decryptedName(g))} ${q(g)}`;
-}
-$("#ids").addEventListener("input", cliHints);
-
-/* ---------- saving ---------- */
-function saveBtn(filename, data, note) {
-  const b = h("button", { class: "btn ghost", type: "button" }, "Save");
-  const status = h("span", { class: "st", role: "status" });
-  if (dlState === "none") { b.disabled = true; b.title = "Saving files isn't available in this view"; }
-  b.addEventListener("click", async () => {
-    if (!dl) { status.textContent = dlState === "pending" ? "Still connecting, try again in a second." : "Saving isn't available here. Use Copy, or open this page on claude.ai in a browser."; return; }
-    try { await dl.save({ filename, data }); status.textContent = note || "Saved."; }
-    catch (e) {
-      const code = e && e.code;
-      status.textContent = code === "declined" ? "Not saved." : code === "rate_limited" ? "A save prompt is already open." :
-        code === "host_unavailable" ? "This app can't save files. Open the page in a browser." : "Couldn't save (" + (code || "error") + ").";
-    }
-  });
-  return [b, status];
-}
-/* ---------- native bridge (Tyst Android app) ---------- */
-// The app exposes window.TystNative with save(id, filename, base64), copy(text, sensitive) and version().
-// Saving opens Android's "Save to" screen; the app calls window.tystSaveDone(id, ok) when it finishes.
-const pendingSaves = new Map();
-let saveSeq = 0;
-window.tystSaveDone = (id, ok) => {
-  const p = pendingSaves.get(id); if (!p) return; pendingSaves.delete(id);
-  ok ? p.res({ status: "saved" }) : p.rej({ code: "declined", message: "Not saved" });
+const P = {
+  back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17v.5"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="1.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
+  unlock: '<rect x="5" y="10.5" width="14" height="10" rx="1.5"/><path d="M8 10.5V7.5a4 4 0 0 1 7.6-1.7"/>',
+  key: '<circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  file: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>',
+  image: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 16l5-5 4 4 3-3 4 4"/>',
+  text: '<path d="M5 5h14v10H9l-4 4z"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 20L20 4"/>',
+  dice: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle class="f" cx="9" cy="9" r="1.2"/><circle class="f" cx="15" cy="15" r="1.2"/><circle class="f" cx="15" cy="9" r="1.2"/><circle class="f" cx="9" cy="15" r="1.2"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>',
+  save: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  more: '<circle class="f" cx="12" cy="5" r="1.8"/><circle class="f" cx="12" cy="12" r="1.8"/><circle class="f" cx="12" cy="19" r="1.8"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+  warn: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
+  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>',
+  term: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/>',
+  code: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  paste: '<rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5V3.5h6V5"/>',
+  trash: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
 };
+function icon(name, small) {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg class="i${small ? " s" : ""}" viewBox="0 0 24 24" aria-hidden="true">${P[name]}</svg>`;
+  return t.content.firstChild;
+}
+const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const timeNow = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/* ---------- state ---------- */
+const S = {
+  tab: "enc",
+  overlay: null,          // null | "about" | "licenses" | "keyhelp"
+  sheet: null,            // null | { kind: "newkey" } | { kind: "options", ... }
+  enc: { screen: "home", src: "file", files: [], text: "", method: "pass", pass: "", show: false, generated: false, recips: "", result: null, err: "" },
+  dec: { screen: "home", src: "file", file: null, text: "", info: null, pass: "", show: false, ids: "", result: null, err: "" },
+  keys: [],
+  hist: { enc: [], dec: [] },
+  work: null,             // { kind, title, sub, frac, cancel }
+};
+let keySeq = 0;
+
+/* ---------- native bridge (falls back to the browser for development) ---------- */
+const N = window.TystNative;
+const pendingSaves = new Map(); let saveSeq = 0;
+window.tystSaveDone = (id, ok) => { const p = pendingSaves.get(id); if (!p) return; pendingSaves.delete(id); p(ok); };
 function toBase64(bytes) {
   let s = ""; const step = 0x8000;
   for (let i = 0; i < bytes.length; i += step) s += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
   return btoa(s);
 }
-const nativeDownloads = {
-  save({ filename, data }) {
-    const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    if (bytes.length > 256 * 1024 * 1024) return Promise.reject({ code: "too_large", message: "Files over 256 MB aren't supported yet" });
-    return new Promise((res, rej) => {
-      const id = String(++saveSeq); pendingSaves.set(id, { res, rej });
-      try { window.TystNative.save(id, filename, toBase64(bytes)); } catch (e) { pendingSaves.delete(id); rej({ code: "unavailable", message: String(e) }); }
-    });
+function fromBase64(b64) { const s = atob(b64); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; }
+const asBytes = d => typeof d === "string" ? new TextEncoder().encode(d) : d;
+function saveFile(filename, data) {
+  const bytes = asBytes(data);
+  if (bytes.length > 256 * 1024 * 1024) return Promise.resolve(false);
+  if (N) return new Promise(res => { const id = String(++saveSeq); pendingSaves.set(id, res); try { N.save(id, filename, toBase64(bytes)); } catch { pendingSaves.delete(id); res(false); } });
+  const a = h("a", { href: URL.createObjectURL(new Blob([bytes])), download: filename }); a.click(); return Promise.resolve(true);
+}
+const canShare = !!(N && N.share);
+function shareFile(filename, data) { try { return !!N.share(filename, toBase64(asBytes(data))); } catch { return false; } }
+function shareText(text) { try { return !!N.shareText(text); } catch { return false; } }
+async function copyText(text, sensitive = false) {
+  if (N) { try { return !!N.copy(text, !!sensitive); } catch { return false; } }
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+async function pasteText() {
+  if (N && N.paste) { try { return N.paste() || ""; } catch { return ""; } }
+  try { return await navigator.clipboard.readText(); } catch { return ""; }
+}
+
+/* ---------- snackbar ---------- */
+let snackTimer;
+function placeSnack() { const el = $("#snack"); el.classList.toggle("low", !!document.querySelector("#app .nav") && !!document.querySelector("#app .bottom")); el.classList.toggle("fab", !!document.querySelector("#app .fab")); }
+function snack(msg) {
+  const el = $("#snack"); el.textContent = msg; el.classList.add("show"); placeSnack();
+  clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), 3000);
+}
+
+/* ---------- animations ---------- */
+const GLYPHS = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン0123456789$#%&*+=<>";
+function startRain(cv) {
+  const cx = cv.getContext("2d"); const fs = 16; let cols = [], W = 0, H = 0, raf = 0, last = 0;
+  const size = () => { const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height; cv.width = W * d; cv.height = H * d; cx.setTransform(d, 0, 0, d, 0, 0); cols = Array.from({ length: Math.ceil(W / fs) }, () => Math.random() * -H / fs); cx.fillStyle = "#010402"; cx.fillRect(0, 0, W, H); };
+  const step = () => {
+    cx.fillStyle = "rgba(1,4,2,.14)"; cx.fillRect(0, 0, W, H); cx.font = fs + "px VT323, monospace";
+    for (let i = 0; i < cols.length; i++) {
+      const y = cols[i] * fs; cx.fillStyle = Math.random() < .05 ? "#d9ffe3" : "#39ff6a";
+      cx.fillText(GLYPHS[Math.random() * GLYPHS.length | 0], i * fs, y);
+      cols[i] = y > H && Math.random() > .97 ? 0 : cols[i] + 1;
+    }
+  };
+  const loop = t => { if (t - last > 50) { step(); last = t; } raf = requestAnimationFrame(loop); };
+  size(); raf = requestAnimationFrame(loop);
+  return () => cancelAnimationFrame(raf);
+}
+let stopRain = null;
+// "Decode" effect: random characters settle into the final text, left to right.
+function scramble(el, final, ms = 650) {
+  const set = v => { if ("value" in el && el.tagName === "INPUT") el.value = v; else el.textContent = v; };
+  if (reduced()) { set(final); return; }
+  const chars = "abcdefghjkmnpqrstuvwxyz23456789#$%&*";
+  const t0 = performance.now();
+  const tick = t => {
+    const p = Math.min(1, (t - t0) / ms), n = Math.floor(final.length * p);
+    set(final.slice(0, n) + Array.from(final.slice(n), ch => ch === "-" ? "-" : chars[Math.random() * chars.length | 0]).join(""));
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/* ---------- shared building blocks ---------- */
+function appBar(title, { back, close, action } = {}) {
+  const left = back ? h("button", { class: "ib", type: "button", "aria-label": "Back", onclick: back }, icon("back"))
+    : close ? h("button", { class: "ib", type: "button", "aria-label": "Close", onclick: close }, icon("close")) : null;
+  const t = typeof title === "string" ? h("div", { class: "t" }, h("div", { class: "name" }, title)) : title;
+  return h("header", { class: "bar" + (left ? " sub" : "") }, left, t, action || null);
+}
+function brandBar(action) {
+  return appBar(h("div", { class: "t" }, h("span", { class: "brand" }, "tyst", h("span", { class: "cur", "aria-hidden": "true" }))), { action });
+}
+function stepBar(title, step, back) {
+  return [
+    appBar(h("div", { class: "t" }, h("div", { class: "name" }, title), h("div", { class: "step" }, step)), { back }),
+    h("div", { class: "steps", "aria-hidden": "true" }, h("span", { class: "on" }), h("span", { class: "on" })),
+  ];
+}
+const aboutBtn = () => h("button", { class: "ib", type: "button", "aria-label": "About Tyst", onclick: () => { S.overlay = "about"; render(); } }, icon("info"));
+function seg(label, value, options, onpick) {
+  return h("div", { class: "seg", role: "group", "aria-label": label },
+    options.map(([v, text]) => h("button", { type: "button", "aria-pressed": String(value === v), onclick: () => onpick(v) }, value === v ? icon("check", true) : null, text)));
+}
+function bottom(...kids) { return h("div", { class: "bottom" }, kids); }
+function nav() {
+  const tabs = [["enc", "Encrypt", "lock"], ["dec", "Decrypt", "unlock"], ["keys", "Keys", "key"]];
+  return h("nav", { class: "nav", role: "tablist", "aria-label": "Main" }, tabs.map(([id, label, ic]) =>
+    h("button", { type: "button", role: "tab", "aria-selected": String(S.tab === id), onclick: () => { if (S.tab !== id) { S.tab = id; render(); } } },
+      h("span", { class: "pill" }, icon(ic)), label)));
+}
+function passField(id, value, show, oninput, ontoggle, label = "Passphrase") {
+  const input = h("input", { id, type: show ? "text" : "password", value, autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", oninput: e => oninput(e.target.value) });
+  return h("div", { class: "field" }, h("label", { for: id }, label), input,
+    h("button", { class: "ib", type: "button", "aria-label": show ? "Hide passphrase" : "Show passphrase", "aria-pressed": String(show), onclick: ontoggle }, icon(show ? "eye" : "eyeOff")));
+}
+function fileRow(name, detail, onremove, ic = "file", attn) {
+  return h("div", { class: "row" }, h("div", { class: "av" }, icon(ic)),
+    h("div", { class: "rt" }, h("div", { class: "n" }, name), h("div", { class: "d" + (attn ? " attn" : "") }, detail)),
+    onremove ? h("button", { class: "ib", type: "button", "aria-label": "Remove " + name, onclick: onremove }, icon("close")) : null);
+}
+function zone(title, sub, onfiles, multiple) {
+  const input = h("input", { type: "file", multiple: multiple || null, onchange: e => { onfiles([...e.target.files]); e.target.value = ""; } });
+  const z = h("label", { class: "zone" }, icon("plus"), h("strong", {}, title), h("span", {}, sub), input);
+  z.addEventListener("dragover", e => { e.preventDefault(); z.classList.add("over"); });
+  z.addEventListener("dragleave", () => z.classList.remove("over"));
+  z.addEventListener("drop", e => { e.preventDefault(); z.classList.remove("over"); onfiles([...e.dataTransfer.files]); });
+  return z;
+}
+const asFile = f => ({ name: f.name, size: f.size, read: async () => { try { return new Uint8Array(await f.arrayBuffer()); } catch { throw new Error("Couldn't read " + f.name + ". Folders aren't supported: zip a folder first."); } } });
+const asBytesFile = (name, bytes) => ({ name, size: bytes.length, read: async () => bytes });
+function sessionList(kind) {
+  const items = S.hist[kind];
+  if (!items.length) return null;
+  return h("section", { "aria-label": "This session" },
+    h("div", { class: "sect" }, h("h2", {}, "This session"),
+      h("button", { class: "btn", type: "button", style: "border:0;min-height:40px", onclick: () => { clearHistory(kind); } }, "Clear")),
+    h("div", { class: "list" }, items.map(it => h("button", { class: "row", type: "button", onclick: () => openHistory(kind, it) },
+      h("div", { class: "av" }, icon(kind === "enc" ? (it.isText ? "text" : "lock") : (it.text != null ? "file" : it.image ? "image" : "file"))),
+      h("div", { class: "rt" }, h("div", { class: "n" }, kind === "enc" && it.isText ? "Text message" : it.name),
+        h("div", { class: "d" + (!it.saved && !it.copied && kind === "enc" ? " attn" : "") }, histDetail(kind, it))),
+      icon("chev")))),
+    h("p", { class: "muted", style: "margin-top:8px" }, kind === "dec" ? "No previews here. Cleared when you close Tyst." : "Cleared when you close Tyst."));
+}
+function histDetail(kind, it) {
+  const size = c.fmtBytes(it.bytes.length);
+  if (kind === "enc") return it.isText ? (it.copied ? `Copied as text · ${it.time}` : `Not copied yet · ${it.time}`) : `${size} · ${it.saved ? "saved" : "not saved yet"} · ${it.time}`;
+  return `${size} · decrypted ${it.time}${it.saved ? " · saved" : ""}`;
+}
+function clearHistory(kind) {
+  for (const it of S.hist[kind]) { if (it.image) URL.revokeObjectURL(it.image); it.bytes = new Uint8Array(0); it.text = null; }
+  S.hist[kind] = []; render(); snack("Cleared");
+}
+function openHistory(kind, it) {
+  if (kind === "enc") { S.enc.result = { items: [it], summary: it.lockedWith }; S.enc.screen = "done"; }
+  else { S.dec.result = it; S.dec.screen = "done"; }
+  render();
+}
+
+/* ---------- Encrypt ---------- */
+function encHome() {
+  const E = S.enc;
+  const canGo = E.src === "file" ? E.files.length > 0 : E.text.length > 0;
+  const go = h("button", { class: "btn fill", type: "button", disabled: !canGo || null, onclick: () => { E.err = ""; E.screen = "lock"; render(); } }, "Continue");
+  const content = E.src === "file"
+    ? [zone("Choose files", N ? "Opens Android's file picker" : "Or drop them here", fs => { E.files.push(...fs.map(asFile)); render(); }, true),
+       E.files.length ? h("p", { class: "muted" }, `${plural(E.files.length, "file", "files")} · ${c.fmtBytes(E.files.reduce((a, f) => a + f.size, 0))}`) : null,
+       E.files.length ? h("div", { class: "list" }, E.files.map((f, i) => fileRow(f.name, c.fmtBytes(f.size), () => { E.files.splice(i, 1); render(); }, /\.(jpe?g|png|gif|webp|heic)$/i.test(f.name) ? "image" : "file"))) : null,
+       N ? h("p", { class: "muted" }, "You can also share files to Tyst from other apps.") : null]
+    : [h("textarea", { id: "enctext", "aria-label": "Text to encrypt", placeholder: "Type or paste the text to encrypt", value: E.text, autocapitalize: "sentences",
+        oninput: e => { E.text = e.target.value; go.disabled = !E.text; } })];
+  return h("div", { class: "screen" }, brandBar(aboutBtn()),
+    h("main", { class: "body" }, h("h1", { class: "h" }, "What do you want to encrypt?"),
+      seg("What to encrypt", E.src, [["file", "Files"], ["text", "Text"]], v => { E.src = v; render(); }),
+      content, sessionList("enc")),
+    bottom(go), nav());
+}
+
+function encLock() {
+  const E = S.enc;
+  const what = E.src === "file" ? plural(E.files.length, "file", "files") : "text";
+  const err = h("p", { class: "err", role: "alert" }, E.err);
+  let hint;
+  const updateHint = () => { const x = c.passHint(E.pass, E.generated); hint.textContent = x.text; hint.className = "support " + x.level; };
+  let body;
+  if (E.method === "pass") {
+    hint = h("div", { class: "support" });
+    const field = passField("pass", E.pass, E.show, v => { E.pass = v; E.generated = false; updateHint(); }, () => { E.show = !E.show; render(); $("#pass").focus(); });
+    body = [field, hint,
+      h("div", { class: "btns" },
+        h("button", { class: "btn tonal", type: "button", onclick: () => {
+          E.pass = c.suggestPassphrase(); E.generated = true; E.show = true; render(); scramble($("#pass"), E.pass);
+        } }, icon("dice", true), "Generate"),
+        h("button", { class: "btn", type: "button", onclick: async () => {
+          if (!E.pass) { snack("Nothing to copy yet"); return; }
+          snack((await copyText(E.pass, true)) ? "Passphrase copied" : "Copying is blocked here");
+        } }, icon("copy", true), "Copy")),
+      h("div", { class: "note" }, icon("info", true), h("span", {}, "There's no way to recover a forgotten passphrase. Save it in your password manager before you continue."))];
+    updateHint();
+  } else {
+    const ta = h("textarea", { id: "recips", "aria-label": "Public keys", placeholder: "age1… one public key per line", value: E.recips, spellcheck: "false", autocapitalize: "off", autocorrect: "off", oninput: e => { E.recips = e.target.value; } });
+    const add = k => { if (!E.recips.includes(k)) E.recips = (E.recips.trim() ? E.recips.trim() + "\n" : "") + k; render(); };
+    body = [h("p", { class: "lead" }, "Paste the public key of the person who should open it. Only their secret key will."),
+      ta,
+      h("div", { class: "chips" },
+        h("button", { class: "chip", type: "button", onclick: async () => { const t = (await pasteText()).trim(); if (t) add(t); else snack("The clipboard is empty"); } }, icon("paste", true), "Paste"),
+        S.keys.map(k => h("button", { class: "chip" + (E.recips.includes(k.pub) ? " on" : ""), type: "button", onclick: () => add(k.pub) }, icon("key", true), k.name))),
+      h("p", { class: "muted" }, "Post-quantum and classic keys can't be mixed in one file. SSH keys aren't supported.")];
   }
+  return h("div", { class: "screen" }, ...stepBar("Lock it", "Step 2 of 2 · " + what, () => { E.screen = "home"; render(); }),
+    h("main", { class: "body" }, h("h1", { class: "h" }, "How should it be locked?"),
+      seg("Lock with", E.method, [["pass", "Passphrase"], ["keys", "Public key"]], v => { E.method = v; E.err = ""; render(); }),
+      body, err),
+    bottom(h("button", { class: "btn fill", type: "button", onclick: runEncrypt }, E.src === "file" ? "Encrypt " + what : "Encrypt text")));
+}
+
+async function runEncrypt() {
+  const E = S.enc;
+  let opts;
+  if (E.method === "pass") {
+    if (!E.pass) { E.err = "Enter a passphrase, or tap Generate."; render(); return; }
+    opts = { passphrase: E.pass };
+  } else {
+    opts = { recipients: c.parseRecipients(E.recips) };
+    if (!opts.recipients.length) { E.err = "Add at least one public key (it starts with age1)."; render(); return; }
+  }
+  const sources = E.src === "file" ? E.files.slice() : [{ name: "message.txt", size: E.text.length, text: E.text }];
+  const summary = opts.passphrase != null ? "Locked with a passphrase" : `Locked to ${plural(opts.recipients.length, "key", "keys")}`;
+  const work = { kind: "enc", title: E.src === "file" ? "Encrypting " + plural(sources.length, "file", "files") : "Encrypting text", sub: "", frac: 0, cancel: false };
+  S.work = work; E.screen = "working"; render();
+  const t0 = performance.now(); const items = [];
+  try {
+    for (let i = 0; i < sources.length; i++) {
+      if (work.cancel) throw new Error("cancel");
+      const src = sources[i]; setWork(`${src.text != null ? "Text" : src.name} · ${i + 1} of ${sources.length}`, i / sources.length);
+      const data = src.text != null ? src.text : await src.read();
+      let armored;
+      try { armored = await c.encryptArmored(data, opts); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
+      items.push({ name: src.name + ".age", srcName: src.name, isText: src.text != null, armored, bytes: c.dearmor(armored), lockedWith: summary, saved: false, copied: false, time: timeNow(),
+        cmd: opts.passphrase != null ? `age -p -o "${src.name}.age" "${src.name}"` : `age -r <key> -o "${src.name}.age" "${src.name}"` });
+    }
+    setWork("Done", 1);
+    const left = 700 - (performance.now() - t0); if (left > 0 && !reduced()) await sleep(left);
+    if (work.cancel) throw new Error("cancel");
+  } catch (e) {
+    S.work = null; E.screen = "lock"; E.err = e.message === "cancel" ? "" : (e.message || String(e)); render(); return;
+  }
+  S.hist.enc.unshift(...items.slice().reverse());
+  E.result = { items, summary };
+  E.files = []; E.text = ""; E.pass = ""; E.show = false; E.generated = false; E.err = "";
+  S.work = null; E.screen = "done"; render();
+}
+
+function encDone() {
+  const R = S.enc.result, many = R.items.length > 1;
+  const close = () => { S.enc.screen = "home"; render(); };
+  const card = it => {
+    const saveBtn = h("button", { class: "btn " + (it.saved ? "tonal" : "fill"), type: "button", onclick: async () => {
+      if (await saveFile(it.name, it.bytes)) { it.saved = true; snack("Saved " + it.name); render(); } else snack("Not saved");
+    } }, icon(it.saved ? "check" : "save", true), it.saved ? "Saved" : "Save");
+    const copyArmor = h("button", { class: "btn " + (it.copied ? "tonal" : "fill"), type: "button", onclick: async () => {
+      if (await copyText(it.armored)) { it.copied = true; snack("Copied as text"); render(); } else snack("Copying is blocked here");
+    } }, icon(it.copied ? "check" : "copy", true), it.copied ? "Copied" : "Copy as text");
+    return h("div", { class: "card" }, h("div", { class: "pad" },
+      h("div", { class: "row", style: "min-height:0;padding:0" }, h("div", { class: "av" }, icon(it.isText ? "text" : "lock")),
+        h("div", { class: "rt" }, h("div", { class: "n" }, it.isText ? "Text message" : it.name), h("div", { class: "d" }, it.isText ? "Ready to paste into a message" : c.fmtBytes(it.bytes.length) + (it.saved ? " · saved" : "")))),
+      h("div", { class: "btns" },
+        it.isText ? copyArmor : saveBtn,
+        canShare ? h("button", { class: "btn", type: "button", onclick: () => { it.isText ? shareText(it.armored) : shareFile(it.name, it.bytes); } }, icon("share", true), "Share") : null,
+        h("span", { style: "flex:1" }),
+        h("button", { class: "ib", type: "button", "aria-label": "More options for " + it.name, onclick: () => { S.sheet = { kind: "encopts", it }; render(); } }, icon("more")))));
+  };
+  return h("div", { class: "screen" }, appBar(many ? "Encrypted" : "Encrypted file", { close }),
+    h("main", { class: "body" },
+      h("div", { class: "done" }, h("div", { class: "ok" }, icon("check")),
+        h("div", {}, h("h1", { class: "h" }, R.items.length === 1 && R.items[0].isText ? "Text encrypted" : plural(R.items.length, "file", "files") + " encrypted"), h("p", { class: "muted" }, R.summary))),
+      R.items.map(card)),
+    bottom(h("button", { class: "btn", type: "button", onclick: close }, "Done")));
+}
+
+/* ---------- Decrypt ---------- */
+const LOCK_TEXT = { pass: "Locked with a passphrase", key: "Locked to a key", pq: "Locked to a post-quantum key" };
+async function chooseDecFile(f) {
+  const D = S.dec; D.err = "";
+  try {
+    const bytes = await f.read();
+    const { lock, raw } = c.detectLock(bytes);
+    D.file = { name: f.name, size: f.size, raw }; D.info = lock;
+  } catch (e) { D.file = { name: f.name, size: f.size, raw: null }; D.info = null; D.err = e.message || String(e); }
+  render();
+}
+function decHome() {
+  const D = S.dec;
+  const ready = D.src === "file" ? !!(D.file && D.info) : !!D.text.trim();
+  const go = h("button", { class: "btn fill", type: "button", disabled: !ready || null, onclick: decContinue }, "Continue");
+  let content;
+  if (D.src === "file") {
+    content = D.file
+      ? h("div", { class: "card" }, h("div", { class: "pad" },
+          fileRow(D.file.name, c.fmtBytes(D.file.size), null, D.info ? "lock" : "warn"),
+          D.info ? h("span", { class: "tag" }, icon("check", true), LOCK_TEXT[D.info]) : null,
+          h("p", { class: "err", role: "alert" }, D.err),
+          h("label", { class: "btn", style: "align-self:flex-start;position:relative" }, "Choose a different file",
+            h("input", { type: "file", style: "position:absolute;width:1px;height:1px;opacity:0", onchange: e => { const f = e.target.files[0]; e.target.value = ""; if (f) chooseDecFile(asFile(f)); } }))))
+      : zone("Choose an .age file", N ? "Opens Android's file picker" : "Or drop it here", fs => { if (fs[0]) chooseDecFile(asFile(fs[0])); });
+  } else {
+    content = [h("textarea", { id: "dectext", "aria-label": "Encrypted text", placeholder: "-----BEGIN AGE ENCRYPTED FILE-----", value: D.text, spellcheck: "false", autocapitalize: "off", autocorrect: "off",
+      oninput: e => { D.text = e.target.value; go.disabled = !D.text.trim(); } }),
+      h("div", { class: "chips" }, h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.text = t; render(); } else snack("The clipboard is empty"); } }, icon("paste", true), "Paste")),
+      h("p", { class: "err", role: "alert" }, D.err)];
+  }
+  return h("div", { class: "screen" }, brandBar(aboutBtn()),
+    h("main", { class: "body" }, h("h1", { class: "h" }, "What do you want to decrypt?"),
+      seg("What to decrypt", D.src, [["file", "File"], ["text", "Pasted text"]], v => { D.src = v; D.err = ""; render(); }),
+      content,
+      h("p", { class: "muted" }, "Tyst reads the file's header to see how it's locked, so the next step asks only for what's needed."),
+      sessionList("dec")),
+    bottom(go), nav());
+}
+async function decContinue() {
+  const D = S.dec; D.err = ""; D.pass = ""; D.ids = ""; D.show = false;
+  if (D.src === "text") {
+    try { const { lock, raw } = c.detectLock(new TextEncoder().encode(D.text.trim())); D.file = { name: "", size: raw.length, raw, fromText: true }; D.info = lock; }
+    catch (e) { D.err = e.message || String(e); render(); return; }
+  }
+  // Locked to a key? Try the keys made this session first: Tyst picks the key for you.
+  if (D.info !== "pass") {
+    const mine = S.keys.filter(k => k.pq === (D.info === "pq")).map(k => k.id);
+    if (mine.length && await runDecrypt({ identities: mine }, true)) return;
+  }
+  D.screen = "unlock"; render();
+}
+function decUnlock() {
+  const D = S.dec;
+  const name = D.file.fromText ? "pasted text" : D.file.name;
+  let body;
+  if (D.info === "pass") {
+    body = [h("h1", { class: "h" }, "Enter the passphrase"), h("p", { class: "lead" }, "This file is locked with a passphrase, not a key."),
+      passField("dpass", D.pass, D.show, v => { D.pass = v; }, () => { D.show = !D.show; render(); $("#dpass").focus(); }),
+      h("div", { class: "support" }, "Paste it from your password manager.")];
+  } else {
+    const kind = D.info === "pq" ? S.keys.filter(k => k.pq) : S.keys.filter(k => !k.pq);
+    body = [h("h1", { class: "h" }, "Enter your secret key"),
+      h("p", { class: "lead" }, D.info === "pq" ? "This file is locked to a post-quantum key. Its secret key starts with AGE-SECRET-KEY-PQ-1." : "This file is locked to a key. Its secret key starts with AGE-SECRET-KEY-1."),
+      h("textarea", { id: "ids", "aria-label": "Secret key", placeholder: D.info === "pq" ? "AGE-SECRET-KEY-PQ-1…" : "AGE-SECRET-KEY-1…", value: D.ids, spellcheck: "false", autocapitalize: "off", autocorrect: "off", oninput: e => { D.ids = e.target.value; } }),
+      h("div", { class: "chips" },
+        h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.ids = t; render(); } else snack("The clipboard is empty"); } }, icon("paste", true), "Paste"),
+        kind.map(k => h("button", { class: "chip", type: "button", onclick: () => { D.ids = k.id; render(); } }, icon("key", true), k.name))),
+      h("p", { class: "muted" }, "You can paste a whole key file too.")];
+  }
+  return h("div", { class: "screen" }, ...stepBar("Unlock", "Step 2 of 2 · " + name, () => { D.screen = "home"; D.err = ""; render(); }),
+    h("main", { class: "body" }, body, h("p", { class: "err", role: "alert" }, D.err)),
+    bottom(h("button", { class: "btn fill", type: "button", onclick: () => runDecrypt(D.info === "pass" ? { passphrase: D.pass } : { identities: c.parseIdentities(D.ids) }) }, "Decrypt")));
+}
+async function runDecrypt(opts, quiet) {
+  const D = S.dec;
+  if (!quiet) {
+    if (opts.passphrase != null && !opts.passphrase) { D.err = "Enter the passphrase."; render(); return false; }
+    if (opts.identities && !opts.identities.length) { D.err = "Paste a secret key. It starts with AGE-SECRET-KEY-."; render(); return false; }
+  }
+  const work = { kind: "dec", title: "Decrypting", sub: D.file.fromText ? "Pasted text" : D.file.name, frac: .3, cancel: false };
+  const back = D.screen;
+  S.work = work; D.screen = "working"; render();
+  const t0 = performance.now(); let out;
+  try {
+    out = await c.decryptAny(D.file.raw, opts);
+    setWork(work.sub, 1);
+    const left = 700 - (performance.now() - t0); if (left > 0 && !reduced()) await sleep(left);
+  } catch (e) {
+    S.work = null; D.screen = quiet ? back : "unlock"; if (!quiet) D.err = e.message || String(e); render(); return false;
+  }
+  if (work.cancel) { S.work = null; D.screen = back; render(); return false; }
+  const name = D.file.fromText ? "decrypted.txt" : c.decryptedName(D.file.name);
+  const img = c.imageType(out); const text = img ? null : c.asText(out);
+  const item = { name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, mime: img || (text != null ? "text/plain" : ""), saved: false, time: timeNow() };
+  S.hist.dec.unshift(item);
+  D.result = item; D.file = null; D.info = null; D.text = ""; D.pass = ""; D.ids = ""; D.show = false; D.err = "";
+  S.work = null; D.screen = "done"; render(); return true;
+}
+function decDone() {
+  const it = S.dec.result;
+  const close = () => { S.dec.screen = "home"; render(); };
+  const preview = it.image ? h("div", { class: "preview" }, h("img", { src: it.image, alt: "Preview of " + it.name }))
+    : it.text != null ? h("div", { class: "preview" }, h("pre", { tabindex: "0" }, it.text.length > 20000 ? it.text.slice(0, 20000) + "\n…" : it.text))
+    : h("div", { class: "preview", style: "min-height:140px;color:var(--mute)" }, h("div", { style: "display:grid;justify-items:center;gap:8px" }, icon("file"), "No preview for this kind of file"));
+  return h("div", { class: "screen" }, appBar("Decrypted", { close }),
+    h("main", { class: "body" }, preview,
+      h("div", { class: "rt" }, h("div", { class: "n", style: "font-size:17px;color:var(--hi)" }, it.name), h("div", { class: "d" }, c.fmtBytes(it.bytes.length) + (it.saved ? " · saved" : ""))),
+      h("div", { class: "btns" },
+        h("button", { class: "btn " + (it.saved ? "tonal" : "fill"), type: "button", onclick: async () => {
+          const plan = c.savePlan(it.name, it.bytes);
+          if (await saveFile(plan.filename, plan.data)) { it.saved = true; snack("Saved " + plan.filename); render(); } else snack("Not saved");
+        } }, icon(it.saved ? "check" : "save", true), it.saved ? "Saved" : "Save"),
+        canShare ? h("button", { class: "btn", type: "button", onclick: () => shareFile(it.name, it.bytes) }, icon("share", true), "Share") : null,
+        it.text != null ? h("button", { class: "btn", type: "button", onclick: async () => snack((await copyText(it.text, true)) ? "Copied" : "Copying is blocked here") }, icon("copy", true), "Copy") : null),
+      h("div", { class: "note" }, icon("info", true), h("span", {}, "Nothing is kept. Closing Tyst clears this, and Clear on the Decrypt screen wipes it right away."))),
+    bottom(h("button", { class: "btn", type: "button", onclick: close }, "Done")));
+}
+
+/* ---------- Working (code rain) ---------- */
+function setWork(sub, frac) {
+  if (!S.work) return; S.work.sub = sub; S.work.frac = frac;
+  const s = $("#worksub"), m = $("#workmeter"); if (s) s.textContent = sub; if (m) m.style.width = Math.round(frac * 100) + "%";
+}
+function working() {
+  const W = S.work;
+  const cv = reduced() ? null : h("canvas", { class: "rain", "aria-hidden": "true" });
+  if (cv) requestAnimationFrame(() => { stopRain = startRain(cv); });
+  return h("div", { class: "screen" }, appBar(W.kind === "enc" ? "Encrypting" : "Decrypting"),
+    h("main", { class: "work", "aria-busy": "true" }, cv,
+      h("h1", { class: "h" }, W.title), h("p", { class: "muted", id: "worksub" }, W.sub),
+      h("div", { class: "meter", role: "progressbar", "aria-label": W.title }, h("span", { id: "workmeter", style: `width:${Math.round(W.frac * 100)}%` }))),
+    bottom(h("button", { class: "btn", type: "button", style: "border:0", onclick: () => { W.cancel = true; snack("Cancelling…"); } }, "Cancel")));
+}
+
+/* ---------- Keys ---------- */
+function keyIntro(asHelp) {
+  return h("div", { class: "screen" },
+    asHelp ? appBar("How keys work", { back: () => { S.overlay = null; render(); } }) : appBar("Your keys", { action: aboutBtn() }),
+    h("main", { class: "body" },
+      h("div", { class: "duo", "aria-hidden": "true" }, icon("unlock"), icon("key")),
+      h("h1", { class: "h", style: "text-align:center" }, "Let people send you encrypted files"),
+      h("ol", { class: "ol" },
+        h("li", {}, h("span", { class: "num" }, "1"), h("span", {}, h("b", {}, "Make your key"), h("span", {}, "It comes in two halves: a public key, like an open padlock, and a secret key that opens it."))),
+        h("li", {}, h("span", { class: "num" }, "2"), h("span", {}, h("b", {}, "Share the public key"), h("span", {}, "Send it to anyone who wants to send you a file. It can only lock, never unlock, so it's safe to share."))),
+        h("li", {}, h("span", { class: "num" }, "3"), h("span", {}, h("b", {}, "Open what they send"), h("span", {}, "Open their .age file in Decrypt. Your secret key unlocks it, and only yours can.")))),
+      h("div", { class: "note" }, icon("info", true), h("span", {}, "Only locking your own files? You don't need a key. Use a passphrase in Encrypt."))),
+    asHelp ? null : bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "Make my key")),
+    asHelp ? null : nav());
+}
+function keyCard(k) {
+  const pubShort = k.pub.slice(0, k.pq ? 16 : 14) + "…" + k.pub.slice(-10);
+  const pubEl = h("div", { class: "mono", "data-pub": k.n }, pubShort);
+  if (k.fresh) { k.fresh = false; requestAnimationFrame(() => scramble(pubEl, pubShort, 750)); }
+  const backup = async how => {
+    const ok = how === "copy" ? await copyText(k.id, true) : await saveFile((k.name || "key").replace(/[^\w.-]+/g, "-").toLowerCase() + ".txt", c.keyFile(k, k.created));
+    if (ok) { k.backedUp = true; snack(how === "copy" ? "Secret key copied. Paste it into your password manager." : "Key file saved"); render(); } else snack(how === "copy" ? "Copying is blocked here" : "Not saved");
+  };
+  return h("div", { class: "card" },
+    h("div", { class: "head" }, h("div", { class: "rt" }, h("div", { class: "n", style: "font-size:17px;color:var(--hi);font-weight:600" }, k.name),
+      h("div", { class: "d" }, (k.pq ? "Post-quantum" : "Classic") + " · made " + k.time)),
+      h("button", { class: "ib", type: "button", "aria-label": "More options for " + k.name, onclick: () => { S.sheet = { kind: "keyopts", k }; render(); } }, icon("more"))),
+    h("div", { class: "pad" },
+      h("div", { class: "btns" }, icon("unlock"), h("b", { style: "color:var(--hi)" }, "Public key"), h("span", { class: "tag" }, "Safe to share")),
+      h("p", { class: "muted", style: "color:var(--ink)" }, "Give this to people who want to send you files. It can lock files for you, but can't open anything."),
+      pubEl,
+      h("div", { class: "btns" },
+        canShare ? h("button", { class: "btn fill", type: "button", onclick: () => shareText(k.pub) }, icon("share", true), "Share") : null,
+        h("button", { class: "btn" + (canShare ? "" : " fill"), type: "button", onclick: async () => snack((await copyText(k.pub)) ? "Public key copied" : "Copying is blocked here") }, icon("copy", true), "Copy"))),
+    h("div", { class: "div" }),
+    h("div", { class: "pad" },
+      h("div", { class: "btns" }, icon("key"), h("b", { style: "color:var(--red)" }, "Secret key"), h("span", { class: "tag sec" }, "Never share")),
+      h("p", { class: "muted", style: "color:var(--ink)" }, "Opens files locked to this key. Tyst forgets it when you close the app, so back it up to open files later."),
+      k.showSecret ? h("div", { class: "mono sec" }, k.id) : null,
+      k.backedUp ? h("span", { class: "tag" }, icon("check", true), "Backed up") : h("span", { class: "tag warn" }, icon("warn", true), "Not backed up yet"),
+      h("div", { class: "btns" },
+        h("button", { class: "btn tonal", type: "button", onclick: () => backup("copy") }, "Copy to password manager"),
+        h("button", { class: "btn", type: "button", onclick: () => backup("file") }, "Save as file"))));
+}
+function keysScreen() {
+  if (!S.keys.length) return keyIntro(false);
+  const help = h("button", { class: "ib", type: "button", "aria-label": "How keys work", onclick: () => { S.overlay = "keyhelp"; render(); } }, icon("help"));
+  return h("div", { class: "screen" }, appBar("Your keys", { action: help }),
+    h("div", { class: "wrapfab" },
+      h("main", { class: "body" }, S.keys.map(keyCard),
+        h("p", { class: "muted" }, "When you decrypt a file locked to one of these keys, Tyst picks the key for you.")),
+      h("button", { class: "fab", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, icon("plus"), "New key")),
+    nav());
+}
+async function makeKey(name, pq) {
+  const k = await c.newKey(pq);
+  Object.assign(k, { n: ++keySeq, name: name || (keySeq === 1 ? "My key" : "Key " + keySeq), pq, created: new Date(), time: timeNow(), backedUp: false, showSecret: false, fresh: true });
+  S.keys.unshift(k); S.sheet = null; S.tab = "keys"; render(); snack("Key made. Back up the secret key.");
+}
+
+/* ---------- sheets ---------- */
+function sheet() {
+  const s = S.sheet; if (!s) return null;
+  const close = () => { S.sheet = null; render(); };
+  let content;
+  if (s.kind === "newkey") {
+    const name = h("input", { id: "keyname", type: "text", value: S.keys.length ? "Key " + (keySeq + 1) : "My key", autocapitalize: "words" });
+    const opt = (v, title, badge, desc, checked) => h("label", { class: "opt" }, h("input", { type: "radio", name: "kt", value: v, checked: checked || null }),
+      h("span", {}, h("b", {}, title), badge ? h("span", { class: "tag", style: "margin-left:8px;min-height:24px" }, badge) : null, h("span", { class: "d" }, desc)));
+    content = [h("h2", { class: "h" }, "Make a key"),
+      h("div", {}, h("div", { class: "field" }, h("label", { for: "keyname" }, "Name"), name), h("div", { class: "support" }, "Only shown in Tyst, to tell your keys apart.")),
+      h("div", { role: "radiogroup", "aria-label": "Key type", style: "display:flex;flex-direction:column;gap:8px" },
+        opt("pq", "Strongest", "Recommended", "Post-quantum. Senders need Tyst or a recent version of age (1.3+).", true),
+        opt("classic", "Most compatible", null, "Classic. Works with every version of age.")),
+      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: () => makeKey(name.value.trim(), document.querySelector('input[name="kt"]:checked').value === "pq") }, "Make key"),
+      h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
+  } else if (s.kind === "keyopts") {
+    const k = s.k;
+    content = [h("h2", { class: "h" }, k.name), h("div", { class: "menu" },
+      h("button", { type: "button", onclick: () => { k.showSecret = !k.showSecret; close(); } }, icon(k.showSecret ? "eyeOff" : "eye"), k.showSecret ? "Hide secret key" : "Show secret key"),
+      h("button", { type: "button", onclick: async () => { S.sheet = null; render(); snack((await copyText(k.id, true)) ? "Secret key copied" : "Copying is blocked here"); } }, icon("copy"), "Copy secret key"),
+      h("button", { type: "button", onclick: async () => { S.sheet = null; render(); snack((await copyText(k.pub)) ? "Public key copied (full)" : "Copying is blocked here"); } }, icon("copy"), "Copy full public key"),
+      h("button", { type: "button", class: "danger", onclick: () => {
+        if (!k.backedUp && !confirmRemove(k)) return;
+        S.keys = S.keys.filter(x => x !== k); close(); snack("Key removed");
+      } }, icon("trash"), "Remove key"))];
+  } else if (s.kind === "encopts") {
+    const it = s.it;
+    content = [h("h2", { class: "h" }, it.isText ? "Text message" : it.name), h("div", { class: "menu" },
+      !it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; render(); if (await copyText(it.armored)) { it.copied = true; snack("Copied as text, for pasting into a message"); } else snack("Copying is blocked here"); } }, icon("copy"), "Copy as text") : null,
+      it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; render(); if (await saveFile("message.txt.age", it.bytes)) { it.saved = true; snack("Saved message.txt.age"); } } }, icon("save"), "Save as .age file") : null,
+      h("button", { type: "button", onclick: async () => { S.sheet = null; render(); snack((await copyText(it.cmd)) ? "Command copied" : "Copying is blocked here"); } }, icon("term"), "Copy the matching age command")),
+      h("p", { class: "muted" }, it.cmd)];
+  }
+  return h("div", { class: "scrim", onclick: e => { if (e.target === e.currentTarget) close(); } },
+    h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": s.kind === "newkey" ? "Make a key" : "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
+}
+let removeArmed = null;
+function confirmRemove(k) {
+  if (removeArmed === k) { removeArmed = null; return true; }
+  removeArmed = k; snack("This secret key isn't backed up. Tap Remove again to delete it anyway.");
+  setTimeout(() => { if (removeArmed === k) removeArmed = null; }, 4000);
+  return false;
+}
+
+/* ---------- About and licenses ---------- */
+function about() {
+  const version = N && N.version ? N.version() : "web preview";
+  const row = (ic, title, desc, extra) => h("div", { class: "row", style: "align-items:flex-start" }, h("div", { class: "av" }, icon(ic)), h("div", { class: "rt" }, h("div", { class: "n", style: "color:var(--hi)" }, title), h("div", { class: "d", style: "color:var(--ink)" }, desc), extra || null));
+  return h("div", { class: "screen" }, appBar("About", { back: () => { S.overlay = null; render(); } }),
+    h("main", { class: "body" },
+      h("div", { style: "display:grid;justify-items:center;gap:6px;padding:8px 0 4px" },
+        h("div", { class: "brand", style: "font:400 56px/1 VT323,monospace;color:var(--hi);text-shadow:var(--glow)" }, "tyst"),
+        h("div", { class: "muted" }, "Version " + version)),
+      h("p", { style: "margin:0" }, "Quiet file encryption with the age format. Everything happens on this phone: Tyst has no internet permission, and nothing is kept after you close it."),
+      h("div", { class: "list" },
+        row("phone", "Stays on your phone", "No internet permission, so Android itself stops Tyst from going online. Nothing is backed up or stored."),
+        row("term", "Works with the age command", "Files open with age -d on any computer, and files from age open here. Post-quantum keys need age 1.3 or newer."),
+        row("code", "Open source", "Free software under the GPL-3.0. Read the code, report problems or suggest changes.", h("a", { class: "lnk", href: "https://github.com/PeskyMiller/tyst" }, "github.com/PeskyMiller/tyst")),
+        h("button", { class: "row", type: "button", onclick: () => { S.overlay = "licenses"; render(); } }, h("div", { class: "av" }, icon("file")),
+          h("div", { class: "rt" }, h("div", { class: "n", style: "color:var(--hi)" }, "Open-source licenses"), h("div", { class: "d" }, "age-encryption, noble, scure, JetBrains Mono, VT323")), icon("chev"))),
+      h("p", { class: "muted", style: "text-align:center;margin-top:8px" }, "Uses the age file format. Not affiliated with the age project.")));
+}
+function licenses() {
+  const L = window.TYST_LICENSES || [];
+  return h("div", { class: "screen" }, appBar("Open-source licenses", { back: () => { S.overlay = "about"; render(); } }),
+    h("main", { class: "body" }, h("p", { class: "muted" }, "Tyst is built with these projects. Thank you to their authors."),
+      L.map(l => h("details", { class: "lic" }, h("summary", {}, l.name, h("span", {}, l.license + (l.version ? " · " + l.version : ""))), h("pre", {}, l.text)))));
+}
+
+/* ---------- render ---------- */
+function screen() {
+  if (S.overlay === "about") return about();
+  if (S.overlay === "licenses") return licenses();
+  if (S.overlay === "keyhelp") return keyIntro(true);
+  if (S.tab === "enc") return ({ home: encHome, lock: encLock, working, done: encDone })[S.enc.screen]();
+  if (S.tab === "dec") return ({ home: decHome, unlock: decUnlock, working, done: decDone })[S.dec.screen]();
+  return keysScreen();
+}
+let lastKey = "";
+function render() {
+  if (stopRain) { stopRain(); stopRain = null; }
+  const key = [S.tab, S.overlay, S.tab === "enc" ? S.enc.screen : S.tab === "dec" ? S.dec.screen : ""].join("/");
+  const sc = $("#app .body"); const keepScroll = key === lastKey && sc ? sc.scrollTop : 0;
+  $("#app").replaceChildren(screen(), sheet() || "");
+  const nb = $("#app .body"); if (nb) nb.scrollTop = keepScroll;
+  lastKey = key; placeSnack();
+  try { N && N.setCanGoBack && N.setCanGoBack(canGoBack()); } catch {}
+}
+function canGoBack() {
+  if (S.sheet || S.overlay) return true;
+  if (S.tab === "enc") return S.enc.screen !== "home";
+  if (S.tab === "dec") return S.dec.screen !== "home";
+  return false;
+}
+// Android's back gesture (called by the app). Returns true if it went back inside Tyst.
+window.tystBack = () => {
+  if (S.sheet) { S.sheet = null; render(); return true; }
+  if (S.overlay === "licenses") { S.overlay = "about"; render(); return true; }
+  if (S.overlay) { S.overlay = null; render(); return true; }
+  const T = S.tab === "enc" ? S.enc : S.tab === "dec" ? S.dec : null;
+  if (!T || T.screen === "home") return false;
+  if (T.screen === "working") { S.work && (S.work.cancel = true); return true; }
+  T.screen = "home"; T.err = ""; render(); return true;
 };
 
-// Clipboard API first; some views (e.g. in-app browsers) block it, so fall back to a selected textarea + execCommand.
-// In the app, copy goes through Android, which can mark secrets as sensitive so they stay hidden in clipboard previews.
-async function copyText(text, sensitive = false) {
-  if (c.NATIVE) { try { return !!window.TystNative.copy(text, !!sensitive); } catch { return false; } }
-  try { await navigator.clipboard.writeText(text); return true; } catch {}
-  const ta = document.createElement("textarea");
-  ta.value = text; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
-  document.body.append(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
-  let ok = false; try { ok = document.execCommand("copy"); } catch {}
-  ta.remove(); return ok;
-}
-function copyBtn(text, label = "Copy", sensitive = false) {
-  const b = h("button", { class: "btn ghost", type: "button" }, label);
-  b.addEventListener("click", async () => {
-    b.textContent = (await copyText(text, sensitive)) ? "Copied" : "Copy blocked, select and copy by hand";
-    setTimeout(() => (b.textContent = label), 2500);
-  });
-  return b;
-}
-
-/* ---------- encrypt ---------- */
-$("#encGo").addEventListener("click", async () => {
-  const err = $("#encErr"); err.textContent = "";
-  let opts;
-  if (S.encMethod === "pass") {
-    const a = $("#pass1").value, b = $("#pass2").value;
-    if (!a) return (err.textContent = "Enter a passphrase, or use Suggest.");
-    if (a !== b) return (err.textContent = "The two passphrases don't match.");
-    opts = { passphrase: a };
-  } else opts = { recipients: c.parseRecipients($("#recips").value) };
-  const items = S.encSrc === "file" ? S.encFiles.slice() : [{ name: "message.txt", str: $("#encText").value }];
-  if (S.encSrc === "file" && !items.length) return (err.textContent = "Choose or drop at least one file.");
-  if (S.encSrc === "text" && !items[0].str) return (err.textContent = "Type or paste some text first.");
-  const go = $("#encGo"); go.disabled = true; go.textContent = "Encrypting…";
-  try {
-    for (const it of items) {
-      let data;
-      if (it.str != null) data = it.str;
-      else { try { data = new Uint8Array(await it.arrayBuffer()); } catch { throw new Error("Couldn't read " + it.name + ". Folders aren't supported: zip a folder first."); } }
-      if (it.str == null && data.length !== it.size) throw new Error("Couldn't read " + it.name + ". Try choosing it again.");
-      let armored;
-      try { armored = await c.encryptArmored(data, opts); } catch (e) { throw new Error((items.length > 1 ? it.name + ": " : "") + (e.message || e)); }
-      S.encOut.unshift({ name: it.name, armored, bin: c.NATIVE ? c.dearmor(armored) : null, isText: it.str != null, method: S.encMethod, n: opts.recipients ? opts.recipients.length : 0 });
-    }
-    if (S.encSrc === "file") { S.encFiles.length = 0; renderEncFiles(); }
-    renderEncOut();
-    reveal("#encOut .res");
-  } catch (e) { err.textContent = e.message || String(e); }
-  go.disabled = false; go.textContent = "Encrypt";
-});
-function panelTools(list, render) {
-  const clear = h("button", { class: "btn ghost", type: "button" }, "Clear all");
-  clear.addEventListener("click", () => { list.length = 0; render(); });
-  return h("div", { class: "tools" }, dlState === "none" ? h("p", { class: "note" }, "Saving files isn't available in this view. Use Copy, or open the page on claude.ai in a browser.") : null, clear);
-}
-function renderEncOut() {
-  const box = $("#encOut");
-  if (!S.encOut.length) return box.replaceChildren(h("p", { class: "empty" }, c.NATIVE ? "Encrypted results appear here. Save gives you a standard .age file; Copy as text gives the armored version for messages." : "Encrypted results appear here. Files are saved as armored text (.age.txt), which the age command reads directly."));
-  box.replaceChildren(panelTools(S.encOut, renderEncOut), ...S.encOut.map(o => {
-    const fname = o.name + (c.NATIVE ? ".age" : ".age.txt");
-    return h("article", { class: "res" },
-      h("div", { class: "rh" }, h("span", { class: "lock", "aria-hidden": "true" }), h("strong", { class: "fn" }, fname),
-        h("span", { class: "sz" }, c.fmtBytes(o.bin ? o.bin.length : o.armored.length))),
-      h("p", { class: "meta" }, o.method === "pass" ? "Locked with a passphrase" : `Locked to ${o.n} key${o.n === 1 ? "" : "s"}`),
-      h("pre", { class: "armor", tabindex: "0" }, o.armored.length > 1400 ? o.armored.slice(0, 1400) + "\n…" : o.armored),
-      h("div", { class: "acts" }, copyBtn(o.armored, "Copy as text"), ...saveBtn(fname, o.bin || o.armored)));
-  }));
-}
-
-/* ---------- decrypt ---------- */
-$("#decGo").addEventListener("click", async () => {
-  const err = $("#decErr"); err.textContent = "";
-  const opts = { passphrase: $("#dpass").value, identities: c.parseIdentities($("#ids").value) };
-  let items;
-  if (S.decSrc === "file") {
-    if (!S.decFiles.length) return (err.textContent = "Choose or drop an encrypted file.");
-    try { items = await Promise.all(S.decFiles.map(async f => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }))); }
-    catch { return (err.textContent = "Couldn't read one of the files. Folders aren't supported."); }
-  } else {
-    const t = $("#decText").value.trim();
-    if (!t) return (err.textContent = "Paste the text that starts with -----BEGIN AGE ENCRYPTED FILE-----");
-    items = [{ name: "", bytes: new TextEncoder().encode(t) }];
+/* ---------- files shared to Tyst from other apps ---------- */
+window.tystIncoming = list => {
+  const files = [], failed = []; let text = null;
+  for (const x of list || []) {
+    if (x.text != null) text = x.text;
+    else if (x.data != null) files.push(asBytesFile(x.name, fromBase64(x.data)));
+    else failed.push(x.name);
   }
-  const go = $("#decGo"); go.disabled = true; go.textContent = "Decrypting…";
-  try {
-    for (const it of items) {
-      let out;
-      try { out = await c.decryptAny(it.bytes, opts); } catch (e) { throw new Error((items.length > 1 ? it.name + ": " : "") + (e.message || e)); }
-      S.decOut.unshift({ name: c.decryptedName(it.name), bytes: out, text: c.asText(out) });
+  S.overlay = null; S.sheet = null;
+  (async () => {
+    const checked = await Promise.all(files.map(async f => { const b = await f.read(); try { c.detectLock(b); return true; } catch { return false; } }));
+    if (files.length && checked.every(Boolean)) {
+      S.tab = "dec"; S.dec.screen = "home"; S.dec.src = "file"; await chooseDecFile(files[0]);
+      if (files.length > 1) snack("Opened the first of " + files.length + " files. Decrypt the others one at a time.");
+    } else if (files.length) {
+      S.tab = "enc"; S.enc.screen = "home"; S.enc.src = "file"; S.enc.files.push(...files); render();
+      snack(`Added ${plural(files.length, "file", "files")} to encrypt`);
+    } else if (text != null) {
+      if (/-----BEGIN AGE ENCRYPTED FILE-----/.test(text)) { S.tab = "dec"; S.dec.screen = "home"; S.dec.src = "text"; S.dec.text = text.trim(); }
+      else { S.tab = "enc"; S.enc.screen = "home"; S.enc.src = "text"; S.enc.text = text; }
+      render();
     }
-    if (S.decSrc === "file") { S.decFiles.length = 0; renderDecFiles(); }
-    renderDecOut();
-    reveal("#decOut .res");
-  } catch (e) { err.textContent = e.message || String(e); }
-  go.disabled = false; go.textContent = "Decrypt";
-});
-function renderDecOut() {
-  const box = $("#decOut");
-  if (!S.decOut.length) return box.replaceChildren(h("p", { class: "empty" }, "Decrypted results appear here. Reload the page to clear everything."));
-  box.replaceChildren(panelTools(S.decOut, renderDecOut), ...S.decOut.map(o => {
-    const plan = c.savePlan(o.name, o.bytes);
-    return h("article", { class: "res" },
-      h("div", { class: "rh" }, h("span", { class: "open", "aria-hidden": "true" }), h("strong", { class: "fn" }, o.name), h("span", { class: "sz" }, c.fmtBytes(o.bytes.length))),
-      o.text != null ? h("pre", { class: "plain", tabindex: "0" }, o.text.length > 4000 ? o.text.slice(0, 4000) + "\n…" : o.text) : h("p", { class: "meta" }, "Binary file, ready to save."),
-      plan.zipped ? h("p", { class: "meta" }, `This file type can't be saved directly here, so it's wrapped in ${plan.filename}. Unzip it to get ${o.name}.`) : null,
-      h("div", { class: "acts" }, o.text != null ? copyBtn(o.text, "Copy", true) : null, ...saveBtn(plan.filename, plan.data)));
-  }));
-}
+    if (failed.length) snack(`Couldn't open ${plural(failed.length, "file", "files")}: too large (over 100 MB) or unreadable`);
+  })();
+};
 
-/* ---------- keys ---------- */
-async function makeKey(pq) {
-  const k = await c.newKey(pq); k.pq = pq; k.created = new Date(); k.shown = false; S.keys.unshift(k); renderKeys(); reveal("#keyOut .res");
-}
-$("#kClassic").addEventListener("click", () => makeKey(false));
-$("#kPq").addEventListener("click", () => makeKey(true));
-function renderKeys() {
-  const box = $("#keyOut");
-  if (!S.keys.length) return box.replaceChildren(h("p", { class: "empty" }, "New keys appear here. They exist only in this page until you copy or save them."));
-  box.replaceChildren(panelTools(S.keys, renderKeys), ...S.keys.map(k => {
-    const sec = h("code", { class: "secret" + (k.shown ? "" : " masked") }, k.shown ? k.id : k.id.slice(0, k.pq ? 18 : 15) + "••••••••••••••••");
-    const show = h("button", { class: "btn ghost", type: "button", "aria-pressed": String(k.shown) }, k.shown ? "Hide" : "Show");
-    show.addEventListener("click", () => { k.shown = !k.shown; renderKeys(); });
-    const use = h("button", { class: "btn ghost", type: "button" }, c.NATIVE ? "Use in Tyst" : "Use in this page");
-    use.addEventListener("click", () => {
-      const r = $("#recips"); if (!r.value.includes(k.pub)) r.value = (r.value.trim() ? r.value.trim() + "\n" : "") + k.pub;
-      const i = $("#ids"); if (!i.value.includes(k.id)) i.value = (i.value.trim() ? i.value.trim() + "\n" : "") + k.id;
-      S.encMethod = "keys"; setSeg("encMethod", "keys"); showWhen(); checkEnc();
-      use.textContent = "Added to Encrypt and Decrypt";
-    });
-    return h("article", { class: "res key" },
-      h("div", { class: "rh" }, h("strong", {}, k.pq ? "Post-quantum key" : "Classic key"),
-        h("span", { class: "sz" }, k.created.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))),
-      h("p", { class: "lbl" }, "Public key, safe to share"),
-      h("code", { class: "pub" + (k.pq ? " long" : "") }, k.pub),
-      h("div", { class: "acts" }, copyBtn(k.pub, "Copy public key")),
-      h("p", { class: "lbl sec" }, "Secret key, keep private"),
-      sec,
-      h("div", { class: "acts" }, show, copyBtn(k.id, "Copy secret key", true), ...saveBtn(k.pq ? "age-pq-key.txt" : "age-key.txt", c.keyFile(k, k.created), "Saved. Store it somewhere safe, like 1Password."), use));
-  }));
-}
-
-/* scroll a fresh result into view on phones, where it sits below the form */
-function reveal(sel) { if (matchMedia("(max-width: 860px)").matches) { const el = $(sel); if (el) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); } }
-
-/* hide the bottom tab bar while the keyboard is up (a text field has focus) */
-const isField = el => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && el.type !== "file"));
+/* ---------- keyboard: hide the navigation bar while typing ---------- */
+const isField = el => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["file", "radio"].includes(el.type)));
 document.addEventListener("focusin", e => { if (isField(e.target)) document.body.classList.add("typing"); });
 document.addEventListener("focusout", () => setTimeout(() => { if (!isField(document.activeElement)) document.body.classList.remove("typing"); }, 0));
+// Stray drops outside a drop zone must not open the file in place of the app.
+for (const ev of ["dragover", "drop"]) window.addEventListener(ev, e => { if (!e.target.closest || !e.target.closest(".zone")) e.preventDefault(); });
 
-/* ---------- boot ---------- */
-showWhen(); renderEncOut(); renderDecOut(); renderKeys(); checkEnc();
-$("#ver").textContent = c.LIB_VERSION;
-if (c.NATIVE) { try { $("#appver").textContent = "Tyst " + window.TystNative.version(); } catch {} }
-function connect(tries) {
-  if (c.NATIVE) { dl = nativeDownloads; dlState = "ok"; renderEncOut(); renderDecOut(); renderKeys(); return; }
-  const cl = window.claude;
-  if (cl && cl.use) cl.use("downloads").then(x => { dl = x; dlState = x ? "ok" : "none"; renderEncOut(); renderDecOut(); renderKeys(); }, () => { dlState = "none"; });
-  else if (tries > 0) setTimeout(() => connect(tries - 1), 700);
-  else dlState = "none";
-}
-connect(4);
+render();

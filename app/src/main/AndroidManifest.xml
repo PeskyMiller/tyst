@@ -16,7 +16,8 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true">
 
         <!-- The built-in browser engine would otherwise try to contact Google for Safe Browsing and usage stats. -->
         <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false" />
@@ -32,6 +33,25 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- "Share to Tyst" from other apps: files or text to encrypt, or .age files to decrypt. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
+
+        <!-- Gives the app you share to temporary read-only access to the one file being shared. -->
+        <provider
+            android:name=".SharedFilesProvider"
+            android:authorities="io.github.peskymiller.tyst.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

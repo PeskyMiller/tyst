@@ -27,8 +27,15 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.provider.OpenableColumns
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 
 /**
  * Tyst's one and only screen.
@@ -37,9 +44,10 @@ import java.io.ByteArrayInputStream
  * from web/src with the official age library for JavaScript. This activity shows that page in Android's
  * built-in browser engine (WebView) and gives it the few phone features it needs:
  *
- *  - opening files with Android's file picker,
- *  - saving files with Android's "Save to" screen,
- *  - copying text, with secrets marked as sensitive so they stay hidden in clipboard previews.
+ *  - opening files with Android's file picker, and receiving files other apps share to Tyst,
+ *  - saving files with Android's "Save to" screen, and sharing them to other apps,
+ *  - copying and pasting text, with secrets marked as sensitive so they stay hidden in clipboard previews,
+ *  - Android's back gesture, which steps back through the page's screens.
  *
  * The page can't load anything from the internet: the app has no INTERNET permission, and every request
  * that isn't for the page itself is blocked below as well.
@@ -49,6 +57,11 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private var filePickerCallback: ValueCallback<Array<Uri>>? = null
     private var pendingSave: PendingSave? = null
+    private var pageReady = false
+    private val pendingIncoming = mutableListOf<String>()
+    private var canGoBack = false
+    private var backRegistered = false
+    private var backCallback: Any? = null   // an OnBackInvokedCallback on Android 13+
 
     private class PendingSave(val id: String, val bytes: ByteArray)
 
@@ -56,6 +69,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        clearSharedFiles()
 
         // Keep secrets out of screenshots, screen recordings and the recent-apps overview.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
@@ -102,6 +116,12 @@ class MainActivity : Activity() {
         }
 
         web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                pageReady = true
+                pendingIncoming.forEach { deliverIncoming(it) }
+                pendingIncoming.clear()
+            }
+
             // The page never navigates anywhere: stay on it.
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
@@ -138,6 +158,13 @@ class MainActivity : Activity() {
 
         web.addJavascriptInterface(Bridge(), "TystNative")
         web.loadUrl(PAGE_URL)
+        handleIncoming(intent)
+    }
+
+    // Tyst is already open and something new is shared to it.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncoming(intent)
     }
 
     /** The functions the page can call, as window.TystNative.* */
@@ -160,6 +187,42 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun paste(): String {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = clipboard.primaryClip ?: return ""
+            if (clip.itemCount == 0) return ""
+            return clip.getItemAt(0).coerceToText(this@MainActivity)?.toString() ?: ""
+        }
+
+        @JavascriptInterface
+        fun share(filename: String, base64: String): Boolean {
+            val bytes = try { Base64.decode(base64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { return false }
+            shareFile(cleanName(filename), bytes)
+            return true
+        }
+
+        @JavascriptInterface
+        fun shareText(text: String): Boolean {
+            runOnUiThread {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                startActivity(Intent.createChooser(send, null))
+            }
+            return true
+        }
+
+        /** The page says whether Android's back gesture should go back a screen inside it. */
+        @JavascriptInterface
+        fun setCanGoBack(value: Boolean) {
+            runOnUiThread {
+                canGoBack = value
+                updateBackHandling()
+            }
+        }
+
+        @JavascriptInterface
         fun save(id: String, filename: String, base64: String) {
             val bytes = try {
                 Base64.decode(base64, Base64.DEFAULT)
@@ -169,6 +232,126 @@ class MainActivity : Activity() {
             }
             runOnUiThread { startSave(id, cleanName(filename), bytes) }
         }
+    }
+
+    // ---- Sharing out: write the file to the private cache, then hand it to Android's share sheet ----
+
+    private fun shareFile(name: String, bytes: ByteArray) {
+        Thread {
+            val dir = SharedFilesProvider.sharedDir(cacheDir).apply { mkdirs() }
+            val ok = try { File(dir, name).writeBytes(bytes); true } catch (e: Exception) { false }
+            if (!ok) return@Thread
+            runOnUiThread {
+                val uri = SharedFilesProvider.uriFor(name)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = mimeTypeFor(name)
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri(name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, null))
+            }
+        }.start()
+    }
+
+    private fun clearSharedFiles() {
+        SharedFilesProvider.sharedDir(cacheDir).listFiles()?.forEach { it.delete() }
+    }
+
+    // ---- Sharing in: files or text another app shared to Tyst ----
+
+    private fun handleIncoming(intent: Intent?) {
+        if (intent == null) return
+        val uris = mutableListOf<Uri>()
+        var text: String? = null
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                streamExtra(intent)?.let { uris.add(it) }
+                text = intent.getStringExtra(Intent.EXTRA_TEXT)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> uris.addAll(streamListExtra(intent))
+            else -> return
+        }
+        if (uris.isEmpty() && text.isNullOrEmpty()) return
+        setIntent(Intent())   // handled; don't handle it twice
+        Thread {
+            val items = JSONArray()
+            var total = 0L
+            for (uri in uris.take(MAX_INCOMING_FILES)) {
+                val name = cleanName(displayName(uri) ?: "shared-file")
+                val bytes = try {
+                    contentResolver.openInputStream(uri)?.use { readAtMost(it, MAX_INCOMING_BYTES - total) }
+                } catch (e: Exception) { null }
+                if (bytes == null) {
+                    items.put(JSONObject().put("name", name).put("error", "too large or unreadable"))
+                    continue
+                }
+                total += bytes.size
+                items.put(JSONObject().put("name", name).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+            }
+            if (uris.isEmpty() && text != null) items.put(JSONObject().put("text", text))
+            val json = items.toString()
+            runOnUiThread { if (pageReady) deliverIncoming(json) else pendingIncoming.add(json) }
+        }.start()
+    }
+
+    private fun deliverIncoming(json: String) {
+        web.evaluateJavascript("window.tystIncoming && window.tystIncoming($json)", null)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streamExtra(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else intent.getParcelableExtra(Intent.EXTRA_STREAM)
+
+    @Suppress("DEPRECATION")
+    private fun streamListExtra(intent: Intent): List<Uri> =
+        (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)) ?: emptyList()
+
+    private fun displayName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    } catch (e: Exception) { null } ?: uri.lastPathSegment
+
+    /** Reads the whole stream, or returns null if it's bigger than [limit] bytes. */
+    private fun readAtMost(input: InputStream, limit: Long): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var size = 0L
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            size += n
+            if (size > limit) return null
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    // ---- Back gesture ----
+
+    private fun goBackInPage() {
+        web.evaluateJavascript("window.tystBack && window.tystBack()", null)
+    }
+
+    private fun updateBackHandling() {
+        if (Build.VERSION.SDK_INT < 33) return   // older Android uses onBackPressed below
+        val callback = (backCallback as? OnBackInvokedCallback)
+            ?: OnBackInvokedCallback { goBackInPage() }.also { backCallback = it }
+        if (canGoBack && !backRegistered) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            backRegistered = true
+        } else if (!canGoBack && backRegistered) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+            backRegistered = false
+        }
+    }
+
+    @Deprecated("Android 13+ uses OnBackInvokedCallback; this handles older versions")
+    override fun onBackPressed() {
+        if (canGoBack) goBackInPage() else super.onBackPressed()
     }
 
     private fun startSave(id: String, name: String, bytes: ByteArray) {
@@ -241,6 +424,7 @@ class MainActivity : Activity() {
         filePickerCallback?.onReceiveValue(null)
         filePickerCallback = null
         web.destroy()
+        clearSharedFiles()
         super.onDestroy()
     }
 
@@ -252,6 +436,8 @@ class MainActivity : Activity() {
         private const val REQUEST_OPEN = 1
         private const val REQUEST_SAVE = 2
         private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
+        private const val MAX_INCOMING_FILES = 20
+        private const val MAX_INCOMING_BYTES = 100L * 1024 * 1024   // 100 MB in total per share
 
         /** A file name without folder parts or odd characters, never empty. */
         fun cleanName(name: String): String {

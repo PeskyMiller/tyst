@@ -7,7 +7,7 @@
 // Output: app/src/main/assets/index.html (committed, and rebuilt in CI to check it matches).
 // Fonts are embedded, because the app has no internet access.
 import { build } from "esbuild";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,9 +21,30 @@ const result = await build({
   minify: true,
   target: "es2022",
   legalComments: "none",
+  metafile: true,
   write: false,
 });
 const js = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
+
+// Licenses of every package that ends up in the bundle, plus the embedded fonts, for the in-app licenses screen.
+const bundled = new Set();
+for (const input of Object.keys(result.metafile.inputs)) {
+  const m = input.match(/node_modules\/((?:@[^/]+\/)?[^/]+)\//);
+  if (m) bundled.add(m[1]);
+}
+const licenseOf = pkg => {
+  const dir = join(here, "node_modules", ...pkg.split("/"));
+  const meta = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  const file = readdirSync(dir).find(f => /^(licen[cs]e|copying)(\.(md|txt))?$/i.test(f));
+  if (!file) throw new Error(`No license file found for ${pkg}`);
+  return { name: pkg, version: meta.version, license: meta.license, text: readFileSync(join(dir, file), "utf8").trim() };
+};
+const licenses = [...bundled].sort().map(licenseOf);
+licenses.push(
+  { ...licenseOf("@fontsource/jetbrains-mono"), name: "JetBrains Mono (font)" },
+  { ...licenseOf("@fontsource/vt323"), name: "VT323 (font)" },
+);
+const licenseScript = "window.TYST_LICENSES=" + JSON.stringify(licenses).replace(/</g, "\\u003c") + ";";
 
 const font = (pkg, file, family, weight) => {
   const data = readFileSync(join(here, "node_modules", "@fontsource", pkg, "files", file)).toString("base64");
@@ -35,8 +56,8 @@ const fonts = [
 ].join("\n");
 
 const template = readFileSync(join(here, "src", "template.html"), "utf8");
-if (!template.includes("/*FONTS*/") || !template.includes("/*BUNDLE*/")) throw new Error("template.html is missing a placeholder");
-const html = template.replace("/*FONTS*/", () => fonts).replace("/*BUNDLE*/", () => js);
+for (const ph of ["/*FONTS*/", "/*LICENSES*/", "/*BUNDLE*/"]) if (!template.includes(ph)) throw new Error(`template.html is missing ${ph}`);
+const html = template.replace("/*FONTS*/", () => fonts).replace("/*LICENSES*/", () => licenseScript).replace("/*BUNDLE*/", () => js);
 
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, html);

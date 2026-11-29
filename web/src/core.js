@@ -147,3 +147,36 @@ export function fmtBytes(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 10
 export function asText(bytes) {
   try { const s = new TextDecoder("utf-8", { fatal: true }).decode(bytes); return /[\x00-\x08\x0e-\x1f]/.test(s) ? null : s; } catch { return null; }
 }
+
+// How a file is locked, read from its unencrypted header: "pass", "pq" (post-quantum key) or "key" (classic key).
+// Returns { lock, raw } with the binary file, or throws if it isn't an age file.
+export function detectLock(input) {
+  let raw = input;
+  if (isArmored(input)) {
+    try { raw = age.armor.decode(new TextDecoder().decode(input)); }
+    catch { throw new Error("The encrypted text is incomplete or damaged. Copy the whole block, including the BEGIN and END lines."); }
+  }
+  if (!new TextDecoder("latin1").decode(raw.slice(0, 19)).startsWith("age-encryption.org/")) throw new Error("This isn't an age encrypted file.");
+  const types = stanzaTypes(raw);
+  const lock = types.includes("scrypt") ? "pass" : types.includes("mlkem768x25519") ? "pq" : "key";
+  return { lock, raw };
+}
+
+// Image type from the file's first bytes, for previews. Returns a MIME type or null.
+export function imageType(b) {
+  if (b.length < 12) return null;
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return "image/gif";
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return "image/webp";
+  return null;
+}
+
+// A short, honest hint about a passphrase.
+export function passHint(p, generated) {
+  if (!p) return { level: "none", text: "There's no way to recover a forgotten passphrase." };
+  if (generated) return { level: "ok", text: "Strong · about 118 bits of randomness" };
+  if (p.length < 8) return { level: "bad", text: "Too short. Anyone with the file could guess it." };
+  if (p.length < 14) return { level: "warn", text: "Short passphrases can be guessed offline. Generate one instead?" };
+  return { level: "ok", text: "Long enough, as long as it isn't a common phrase." };
+}

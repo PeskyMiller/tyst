@@ -79,3 +79,17 @@ test("suggested passphrases are long and random", () => {
   assert.match(a, /^[a-z2-9]{4}(-[a-z2-9]{4}){5}$/);
   assert.notEqual(a, b);
 });
+
+test("detectLock tells passphrase, classic and post-quantum files apart", async () => {
+  const k = await c.newKey(false), pq = await c.newKey(true);
+  assert.equal(c.detectLock(enc(await c.encryptArmored("x", { passphrase: PASS }))).lock, "pass");
+  assert.equal(c.detectLock(enc(await c.encryptArmored("x", { recipients: [k.pub] }))).lock, "key");
+  assert.equal(c.detectLock(c.dearmor(await c.encryptArmored("x", { recipients: [pq.pub] }))).lock, "pq");
+  assert.throws(() => c.detectLock(enc("not age at all")), /isn't an age/);
+});
+
+test("imageType recognises common images", () => {
+  assert.equal(c.imageType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0])), "image/png");
+  assert.equal(c.imageType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])), "image/jpeg");
+  assert.equal(c.imageType(enc("hello world!")), null);
+});
