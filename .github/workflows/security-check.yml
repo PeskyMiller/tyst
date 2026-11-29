@@ -1,0 +1,33 @@
+# Checks Tyst's building blocks for known vulnerabilities every week, even when the code hasn't changed.
+# If it finds one, the run fails and GitHub emails you. You can also start it by hand from the Actions tab.
+name: Weekly security check
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+
+      - name: Look for known vulnerabilities
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm audit --audit-level=low
+
+      - name: Run the encryption tests
+        working-directory: web
+        run: npm test

@@ -1,0 +1,28 @@
+# Dependabot proposes updates as pull requests, once a week.
+# The Android build tools are left out on purpose: they're locked to exact checksums
+# (gradle/verification-metadata.xml) and updated by hand once a year with the Android version.
+version: 2
+updates:
+  # The user interface's building blocks: age-encryption, the fonts, and esbuild.
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      web:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Update"
+
+  # The GitHub Actions the build uses (pinned to exact commits).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Update"
