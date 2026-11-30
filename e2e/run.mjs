@@ -151,7 +151,7 @@ await run("F5", [23], "A shared .age file decrypts with the passphrase and shows
   if (await pg().locator(L + ".bottom .btn.fill:has-text('Continue')").count()) await click(L + ".bottom .btn.fill");
   await pg().locator("#dpass").fill(PASS);
   await click(L + ".bottom .btn.fill");
-  await pg().waitForSelector(L + ".done", { timeout: 30_000 }); await sleep(800);
+  await pg().waitForSelector(L + ".preview", { timeout: 30_000 }); await sleep(800);
   if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
   const body = await text(L + "main");
   expect(body.includes("hello from an age file"), `result: ${body.slice(0, 300)}`);
@@ -163,7 +163,7 @@ await run("F6", [51], "An .rtf isn't shown as raw codes", async () => {
   if (await pg().locator(L + ".bottom .btn.fill:has-text('Continue')").count()) await click(L + ".bottom .btn.fill");
   await pg().locator("#dpass").fill(PASS);
   await click(L + ".bottom .btn.fill");
-  await pg().waitForSelector(L + ".done", { timeout: 30_000 }); await sleep(800);
+  await pg().waitForSelector(L + ".preview", { timeout: 30_000 }); await sleep(800);
   const body = await text(L + "main");
   expect(body.includes("No preview for this kind of file") && !body.includes("rtf1"), `result: ${body.slice(0, 300)}`);
 });

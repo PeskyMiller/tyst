@@ -77,7 +77,12 @@ export function expect(cond, msg) { if (!cond) throw new Error(msg); }
 // ---------- the page ----------
 export const text = async sel => (await page.locator(sel).count()) ? (await page.locator(sel).first().innerText()).trim() : null;
 export const note = () => text(L + ".notice");
-export const click = async sel => { await page.locator(sel).first().click(); await sleep(450); };
+// Tyst hides its bottom bar while the keyboard is up, as on a phone, so put the keyboard away first.
+export async function click(sel) {
+  const typing = await page.evaluate(() => { const a = document.activeElement; if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName)) { a.blur(); return true; } return false; });
+  if (typing) await sleep(900);
+  await page.locator(sel).first().click(); await sleep(450);
+}
 export async function tab(name) { await click(`.nav button:has-text('${name}')`); await sleep(300); }
 
 // Encrypts a short text with a passphrase and leaves the result on screen.
@@ -139,7 +144,9 @@ export async function mediaFile(name, makeCmd, mime = "application/octet-stream"
   return uri;
 }
 export async function shareIn(uris, mime) {
-  if (uris.length === 1) await sh(`am start -a android.intent.action.SEND -t ${mime} --eu android.intent.extra.STREAM ${uris[0]} --grant-read-uri-permission -n ${PKG}/.MainActivity`);
+  // A real app's share grants Tyst access to the file; from adb only the intent's data address is
+  // granted, so the file goes in both places.
+  if (uris.length === 1) await sh(`am start -a android.intent.action.SEND -d ${uris[0]} -t ${mime} --eu android.intent.extra.STREAM ${uris[0]} --grant-read-uri-permission -n ${PKG}/.MainActivity`);
   else await sh(`am start -a android.intent.action.SEND_MULTIPLE -t ${mime} --eial android.intent.extra.STREAM ${uris.join(",")} --grant-read-uri-permission -n ${PKG}/.MainActivity`);
   await sleep(2500);
 }
