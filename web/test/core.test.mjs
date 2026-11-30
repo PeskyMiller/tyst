@@ -157,3 +157,8 @@ test("a secret key you have gives back its public key, and is refused where a pu
   assert.match((await c.keyFromSecret(a.id + "\n" + b.id)).error, /more than one/);
   assert.match((await c.keyFromSecret("AGE-SECRET-KEY-1QQQQ")).error, /isn't valid/);
 });
+
+test("only plain-text files are previewed as text", () => {
+  for (const n of ["note.txt", "README.md", "data.CSV", "decrypted.txt", "message", "my key.txt"]) assert.equal(c.isPlainTextName(n), true, n);
+  for (const n of ["note.rtf", "page.html", "logo.svg", "report.docx", "photo.jpg", "archive.tar.gz"]) assert.equal(c.isPlainTextName(n), false, n);
+});

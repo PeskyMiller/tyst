@@ -83,7 +83,11 @@ class MainActivity : Activity() {
     private val pendingIncoming = mutableListOf<String>()
     private var canGoBack = false
     private val handler = Handler(Looper.getMainLooper())
-    private val wipeLater = Runnable { wipe("away") }
+    // Tyst opened Android's Save or Choose files screen and is waiting for it. Finding the right folder
+    // can take a while, so Tyst allows WIPE_IN_PICKER_MS instead of a minute. Locking still wipes at once.
+    private var inPicker = false
+    private val wipeLater = Runnable { wipe(if (inPicker) "picker" else "away") }
+    private fun awayLimit() = if (inPicker) WIPE_IN_PICKER_MS else WIPE_AFTER_MS
     private var stoppedAt = 0L          // SystemClock.elapsedRealtime() when Tyst left the screen, 0 while in front
     private var screenWentOff = false   // the screen turned off since Tyst left
     private var lockedAt = 0L           // elapsedRealtime when the screen first turned off, 0 if it hasn't
@@ -218,9 +222,11 @@ class MainActivity : Activity() {
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
                 }
                 return try {
+                    inPicker = true
                     startActivityForResult(intent, REQUEST_OPEN)
                     true
                 } catch (e: ActivityNotFoundException) {
+                    inPicker = false
                     filePickerCallback = null
                     false
                 }
@@ -246,7 +252,8 @@ class MainActivity : Activity() {
         super.onStart()
         handler.removeCallbacks(wipeLater)
         val now = SystemClock.elapsedRealtime()
-        val awayRanOut = if (stoppedAt == 0L) 0L else stoppedAt + WIPE_AFTER_MS   // when the minute away ended
+        val awayRanOut = if (stoppedAt == 0L) 0L else stoppedAt + awayLimit()   // when the time away ran out
+        val awayReason = if (inPicker) "picker" else "away"
         val wasLocked = screenWentOff
         val locked = lockedAt
         stoppedAt = 0L
@@ -258,7 +265,7 @@ class MainActivity : Activity() {
         val show = Runnable { web.visibility = View.VISIBLE }
         when {
             wasLocked && locked != 0L && (awayRanOut == 0L || awayRanOut > now || locked <= awayRanOut) -> wipe("locked", locked) { show.run() }
-            awayRanOut != 0L && awayRanOut <= now -> wipe("away", awayRanOut) { show.run() }
+            awayRanOut != 0L && awayRanOut <= now -> wipe(awayReason, awayRanOut) { show.run() }
             wasLocked -> wipe("locked") { show.run() }
             else -> show.run()
         }
@@ -275,7 +282,7 @@ class MainActivity : Activity() {
             if (lockedAt == 0L) lockedAt = stoppedAt
             wipe("locked", lockedAt)
         } else {
-            handler.postDelayed(wipeLater, WIPE_AFTER_MS)
+            handler.postDelayed(wipeLater, awayLimit())
         }
     }
 
@@ -645,8 +652,10 @@ class MainActivity : Activity() {
             putExtra(Intent.EXTRA_TITLE, name)
         }
         try {
+            inPicker = true
             startActivityForResult(intent, REQUEST_SAVE)
         } catch (e: ActivityNotFoundException) {
+            inPicker = false
             pendingSave = null
             notifySaved(id, false)
         }
@@ -655,6 +664,7 @@ class MainActivity : Activity() {
     // Android calls this when the file picker or the "Save to" screen closes.
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_OPEN || requestCode == REQUEST_SAVE) inPicker = false
         when (requestCode) {
             REQUEST_OPEN -> {
                 val callback = filePickerCallback ?: return
@@ -742,6 +752,7 @@ class MainActivity : Activity() {
         private const val INCOMING_URL = "https://appassets.androidplatform.net/tyst-shared/"
         private const val MAX_OUT_BASE64 = 140 * 1024 * 1024          // about 100 MB of file, as base64 from the page
         private const val WIPE_AFTER_MS = 60_000L
+        private const val WIPE_IN_PICKER_MS = 5 * 60_000L
         private const val CLEAR_CLIP_AFTER_MS = 60_000L
         private const val STATE_REASON = "tyst.restart"
         private const val CLIP_LABEL = "Tyst"

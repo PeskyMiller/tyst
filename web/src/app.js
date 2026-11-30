@@ -155,7 +155,8 @@ function placeSnack() {
 }
 function snack(msg) {
   const el = $("#snack"); el.textContent = msg; el.classList.add("show"); placeSnack();
-  clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), 3000);
+  // Long enough to read: about 70 ms a character, between 3 and 8 seconds.
+  clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), Math.min(8000, Math.max(3000, msg.length * 70)));
 }
 
 /* ---------- animations ---------- */
@@ -377,7 +378,6 @@ function encLock() {
       // The public key of a key removed this session: its secret key may be gone for good.
       const gone = S.removed.find(x => x.pub === r.key);
       if (gone && !gone.backedUp) { E.err = `This is the public key of ${gone.name}, which you removed. Its secret key wasn't backed up, so nobody could open the file.`; render(); return; }
-      if (gone) snack(`You removed ${gone.name} from Tyst. You'll need its backed-up secret key to open the file.`);
       if (E.recips.length && E.recips[0].pq !== r.pq) { E.err = "Post-quantum and classic keys can't be mixed in one file."; render(); return; }
       E.recips.push({ ...r, label }); E.err = ""; render();
     };
@@ -395,6 +395,10 @@ function encLock() {
           onclick: () => { if (has(k.pub)) { E.recips = E.recips.filter(r => r.key !== k.pub); E.err = ""; render(); } else addKey(k.pub, k.name); } },
           icon(has(k.pub) ? "check" : "key", true), k.name))),
       err,
+      // Keys removed this session (backed up, or they'd have been refused): a reminder that stays as
+      // long as the key is chosen, not a message that's gone before it's read.
+      ...E.recips.map(r => S.removed.find(x => x.pub === r.key)).filter(Boolean).map(g =>
+        h("p", { class: "support warn", role: "status" }, `You removed ${g.name} from Tyst. You'll need its backed-up secret key to open the file.`)),
       h("p", { class: "muted" }, "Post-quantum and classic keys can't be mixed in one file.")];
   }
   return h("div", { class: "screen" }, stepBar("Lock it", "Step 2 of 2 · " + what, () => { E.screen = "home"; render(); }),
@@ -588,7 +592,7 @@ async function runDecrypt(opts, quiet) {
   if (work.cancel) return false;
   busyStop();
   const name = D.file.fromText ? "decrypted.txt" : c.decryptedName(D.file.name);
-  const img = c.imageType(out); const text = img ? null : c.asText(out);
+  const img = c.imageType(out); const text = img || !c.isPlainTextName(name) ? null : c.asText(out);
   const item = { name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, saved: false, time: timeNow(), fresh: true };
   S.hist.dec.unshift(item);
   S.notice = null;
@@ -954,7 +958,7 @@ window.tystIncoming = list => {
 };
 
 /* ---------- wipe: called by the app when the phone locks, after a minute in the background, and on close ---------- */
-const WIPED = { locked: "when the phone locked.", away: "after a minute in the background." };
+const WIPED = { locked: "when the phone locked.", away: "after a minute in the background.", picker: "after 5 minutes in the Save or Choose files screen." };
 // The time the reason happened (the phone locked, the minute ran out), which can be long before Tyst
 // is opened again and this runs.
 const timeOf = at => {

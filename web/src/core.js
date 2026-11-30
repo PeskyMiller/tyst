@@ -195,6 +195,14 @@ export function passHint(p, generated) {
 export function fmtBytes(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
 
 // The text, if the bytes are valid UTF-8 without control characters; otherwise null.
+// Files shown as text when decrypted. Others that happen to be text inside (.rtf, .html, .svg) are
+// left to an app that understands them, instead of showing their raw codes. No extension: try.
+const PLAIN = new Set(["txt", "text", "md", "markdown", "csv", "tsv", "json", "log", "ini", "conf", "cfg", "yaml", "yml", "toml", "asc", "pem", "pub"]);
+export function isPlainTextName(name) {
+  const m = /\.([^./\\]+)$/.exec(name || "");
+  return !m || PLAIN.has(m[1].toLowerCase());
+}
+
 export function asText(bytes) {
   try { const s = new TextDecoder("utf-8", { fatal: true }).decode(bytes); return /[\x00-\x08\x0e-\x1f]/.test(s) ? null : s; } catch { return null; }
 }
