@@ -15,6 +15,15 @@ updates:
     commit-message:
       prefix: "Update"
 
+  # The device tests' only tool, Playwright (used on GitHub's servers, never in the app).
+  - package-ecosystem: npm
+    directory: /e2e
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "Update"
+
   # The GitHub Actions the build uses (pinned to exact commits).
   - package-ecosystem: github-actions
     directory: /
