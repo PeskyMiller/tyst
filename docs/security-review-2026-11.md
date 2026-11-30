@@ -14,7 +14,7 @@ uses it and everything around it.
 | 3 | Medium | Hybrid "tag" post-quantum keys (`age1tagpq1…`) counted as classic, so they could be mixed with classic keys and lose their post-quantum protection. | Public keys are checked against an explicit list of kinds; tests cover it. |
 | 4 | Medium | Sharing a decrypted file wrote it to the app's cache until the next launch. | Shared files stay in memory only and are forgotten when Tyst wipes. |
 | 5 | Medium | Autofill and content-capture services could receive typed secrets. | Both are turned off for the whole page. |
-| 6 | Medium | "Copy the matching age command" put file names into a shell command unquoted; a crafted name could run code when pasted into a terminal. | Names are single-quoted, and `--` ends the options. |
+| 6 | Medium | "Copy the matching age command" put file names into a shell command unquoted; a crafted name could run code when pasted into a terminal. | Names are single-quoted, and `--` ends the options. The feature was removed in 0.8.15. |
 | 7 | Medium | Copied secrets stayed on the clipboard. | Tyst removes its own secret after a minute (or as soon as it's back in front, since Android hides the clipboard from apps in the background), and when it wipes. |
 | 8 | Low | Shared-in `file://` addresses or Tyst's own provider could make Tyst read its own files; shared text replaced typed text silently. | Only other apps' `content://` files are accepted; Tyst asks before replacing text and ignores shares while working. |
 | 9 | Low | A passphrase file asking for 1 GB of scrypt memory, or a crashed worker, could take the app down. | scrypt is capped at 2^19 (512 MB); a crashed worker reports an error; a crashed page restarts cleanly; transfers are capped at 100 MB. |

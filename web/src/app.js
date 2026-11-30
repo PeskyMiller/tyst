@@ -404,12 +404,6 @@ function encLock() {
     bottom(h("button", { class: "btn fill", type: "button", onclick: runEncrypt }, E.src === "file" ? "Encrypt " + what : "Encrypt text")));
 }
 
-// The age command that makes the same kind of file. Names are single-quoted for the shell, so a
-// file named `x$(evil)` can't run anything when the command is pasted into a terminal.
-const shq = s => "'" + s.replace(/'/g, "'\\''") + "'";
-function ageCommand(name, pass) {
-  return `age ${pass ? "-p" : "-r AGE_PUBLIC_KEY"} -o ${shq(name + ".age")} -- ${shq(name)}`;
-}
 async function runEncrypt() {
   const E = S.enc;
   let opts;
@@ -437,8 +431,7 @@ async function runEncrypt() {
       const counted = (done, total) => busySay(label(src).replace(/…$/, "") + ` · ${c.fmtBytes(done)} of ${c.fmtBytes(total)}`);
       try { armored = await Crypto.encrypt(data, opts, counted); } catch (e) { throw new Error((sources.length > 1 ? src.name + ": " : "") + (e.message || e)); }
       if (work.cancel) return;
-      items.push({ name: src.name + ".age", isText: src.text != null, armored, bytes: c.dearmor(armored), lockedWith: summary, saved: false, copied: false, time: timeNow(),
-        cmd: ageCommand(src.name, opts.passphrase != null) });
+      items.push({ name: src.name + ".age", isText: src.text != null, armored, bytes: c.dearmor(armored), lockedWith: summary, saved: false, copied: false, time: timeNow() });
     }
     const rest = MIN_WORK() - (performance.now() - t0); if (rest > 0) await sleep(rest);
   } catch (e) {
@@ -787,9 +780,7 @@ function sheet() {
     const it = s.it;
     content = [h("h2", { class: "h" }, it.isText ? "Text message" : it.name), h("div", { class: "menu" },
       !it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; render(); if (await copyText(it.armored)) { it.copied = true; snack("Copied as text, for pasting into a message"); } else snack("Copying is blocked here"); } }, icon("copy"), "Copy as text") : null,
-      it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; render(); if (await saveFile("message.txt.age", it.bytes)) { it.saved = true; snack("Saved message.txt.age"); } } }, icon("save"), "Save as .age file") : null,
-      h("button", { type: "button", onclick: async () => { S.sheet = null; render(); snack((await copyText(it.cmd)) ? "Command copied" : "Copying is blocked here"); } }, icon("term"), "Copy the matching age command")),
-      h("p", { class: "muted" }, it.cmd)];
+      it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; render(); if (await saveFile("message.txt.age", it.bytes)) { it.saved = true; snack("Saved message.txt.age"); } } }, icon("save"), "Save as .age file") : null)];
   }
   return h("div", { class: "scrim", onclick: e => { if (e.target === e.currentTarget) close(); } },
     h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": ({ newkey: "Make a key", addkey: "Add a key you have", removekey: "Remove key", incoming: s.title })[s.kind] || "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
