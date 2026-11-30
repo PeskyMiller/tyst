@@ -60,7 +60,14 @@ export async function check(id, rows, title, fn) {
   log(`\n=== ${id} ${title} (rows ${rows.join(", ")})`);
   let ok = false, detail = "";
   try { detail = (await fn()) || ""; ok = true; }
-  catch (e) { detail = e.message.split("\n")[0]; await shot(`fail-${id}`); }
+  catch (e) {
+    detail = e.message.split("\n")[0]; await shot(`fail-${id}`);
+    try {
+      const q = async sel => (await page.locator(sel).count()) ? (await page.locator(sel).first().innerText()).replace(/\s+/g, " ").slice(0, 400) : "-";
+      log(`  on screen: tab=${await q(".nav [aria-current], .nav .on")} | main: ${await q(L + "main")} | sheet: ${await q(".sheet")} | message: ${await q("#snack.show")}`);
+    } catch (e2) { log(`  (couldn't read the page: ${e2.message.split("\n")[0]})`); }
+    try { log("  android: " + (await sh(`logcat -d -t 40 --pid=$(pidof ${PKG}) 2>/dev/null | tail -15`)).replace(/\n/g, "\n    ")); } catch {}
+  }
   const secs = Math.round((Date.now() - t0) / 1000);
   log(`${ok ? "PASS" : "FAIL"} ${id} (${secs}s) ${detail}`);
   results.push({ id, rows, title, ok, detail, secs });

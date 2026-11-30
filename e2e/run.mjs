@@ -114,6 +114,7 @@ await run("W8", [], "If Android closes Tyst in the background, it says so on ret
 await run("F1", [17], "A shared .txt arrives in Encrypt", async () => {
   await start();
   await shareIn([U["note.txt"]], "text/plain"); await attach();
+  await pg().waitForSelector(L + ".list .row", { timeout: 10_000 }).catch(() => {});
   await shot("F1");
   const rows = await pg().locator(L + ".list .row").allInnerTexts();
   expect(rows.some(r => r.includes("note.txt")), `Encrypt list: ${JSON.stringify(rows)}`);
