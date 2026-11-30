@@ -132,9 +132,14 @@ export async function mediaFile(name, makeCmd, mime = "application/octet-stream"
   const tmp = `/data/local/tmp/${name}`;
   await sh(`${makeCmd} > '${tmp}'`);
   await sh(`content delete --uri content://media/external/downloads --where "_display_name='${name}'"`);
-  const ins = await sh(`content insert --uri content://media/external/downloads --bind _display_name:s:${name} --bind mime_type:s:${mime}`);
-  const row = await sh(`content query --uri content://media/external/downloads --projection _id --where "_display_name='${name}'"`);
-  const id = (/_id=(\d+)/.exec(row) || [])[1];
+  // Android's file index is sometimes busy just after the emulator starts: try a few times.
+  let id, row = "", ins = "";
+  for (let i = 0; i < 5 && !id; i++) {
+    if (i) await sleep(3000);
+    ins = await sh(`content insert --uri content://media/external/downloads --bind _display_name:s:${name} --bind mime_type:s:${mime} 2>&1`);
+    row = await sh(`content query --uri content://media/external/downloads --projection _id --where "_display_name='${name}'"`);
+    id = (/_id=(\d+)/.exec(row) || [])[1];
+  }
   expect(id, `MediaStore didn't make ${name}: ${row} ${ins}`);
   const uri = `content://media/external/downloads/${id}`;
   const w = await sh(`sh -c "content write --uri ${uri} < '${tmp}'" 2>&1`);
