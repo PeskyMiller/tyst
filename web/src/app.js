@@ -964,7 +964,14 @@ window.tystIncoming = list => {
 
 /* ---------- wipe: called by the app when the phone locks, after a minute in the background, and on close ---------- */
 const WIPED = { locked: "when the phone locked.", away: "after a minute in the background." };
-window.tystWipe = reason => {
+// The time the reason happened (the phone locked, the minute ran out), which can be long before Tyst
+// is opened again and this runs.
+const timeOf = at => {
+  const d = Number.isFinite(at) && at <= Date.now() ? new Date(at) : new Date();
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + t;
+};
+window.tystWipe = (reason, at) => {
   wipes++;
   if (receiving) { receiving.abort(); receiving = null; }
   if (S.work) { S.work.cancel = true; busyStop(); }
@@ -976,7 +983,7 @@ window.tystWipe = reason => {
   for (const f of S.enc.files) if (f.bytes) f.bytes.fill(0);
   Object.assign(S, fresh(), { tab: S.tab });
   keySeq = 0;
-  S.notice = `Tyst wiped everything at ${timeNow()}, ` + (WIPED[reason] || "as it closed.");
+  S.notice = `Tyst wiped everything at ${timeOf(at)}, ` + (WIPED[reason] || "as it closed.");
   for (const el of document.querySelectorAll("input,textarea")) el.value = "";
   render({ instant: true });
 };
@@ -985,7 +992,8 @@ const RESTARTED = {
   background: "Android closed Tyst in the background, so everything from before is gone.",
   crashed: "Tyst ran out of memory and started again, so everything from before is gone. Try a smaller file.",
 };
-window.tystNotice = kind => { if (RESTARTED[kind]) { S.notice = `${timeNow()}: ${RESTARTED[kind]}`; render({ instant: true }); } };
+// No time here: Tyst can't tell when Android closed it, only that it did.
+window.tystNotice = kind => { if (RESTARTED[kind]) { S.notice = RESTARTED[kind]; render({ instant: true }); } };
 
 /* ---------- keyboard: hide the navigation bar while typing ---------- */
 const isField = el => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["file", "radio"].includes(el.type)));

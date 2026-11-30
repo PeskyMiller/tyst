@@ -86,10 +86,12 @@ class MainActivity : Activity() {
     private val wipeLater = Runnable { wipe("away") }
     private var stoppedAt = 0L          // SystemClock.elapsedRealtime() when Tyst left the screen, 0 while in front
     private var screenWentOff = false   // the screen turned off since Tyst left
+    private var lockedAt = 0L           // elapsedRealtime when the screen first turned off, 0 if it hasn't
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (lockedAt == 0L) lockedAt = SystemClock.elapsedRealtime()
             if (stoppedAt != 0L) screenWentOff = true
-            wipe("locked")
+            wipe("locked", lockedAt)
         }
     }
     private var restartReason: String? = null   // why Android started Tyst again: "background" or "crashed"
@@ -243,14 +245,23 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         handler.removeCallbacks(wipeLater)
-        val away = if (stoppedAt == 0L) 0L else SystemClock.elapsedRealtime() - stoppedAt
+        val now = SystemClock.elapsedRealtime()
+        val awayRanOut = if (stoppedAt == 0L) 0L else stoppedAt + WIPE_AFTER_MS   // when the minute away ended
         val wasLocked = screenWentOff
+        val locked = lockedAt
         stoppedAt = 0L
         screenWentOff = false
+        lockedAt = 0L
         // Android may have frozen Tyst before the timer or the screen-off message could run: wipe now,
-        // and show the page again only once that's done.
-        if (wasLocked || away >= WIPE_AFTER_MS) wipe(if (wasLocked) "locked" else "away") { web.visibility = View.VISIBLE }
-        else web.visibility = View.VISIBLE
+        // and show the page again only once that's done. The note names whichever came first, with
+        // the time it really happened, not the time Tyst was opened again.
+        val show = Runnable { web.visibility = View.VISIBLE }
+        when {
+            wasLocked && locked != 0L && (awayRanOut == 0L || awayRanOut > now || locked <= awayRanOut) -> wipe("locked", locked) { show.run() }
+            awayRanOut != 0L && awayRanOut <= now -> wipe("away", awayRanOut) { show.run() }
+            wasLocked -> wipe("locked") { show.run() }
+            else -> show.run()
+        }
     }
 
     override fun onStop() {
@@ -261,7 +272,8 @@ class MainActivity : Activity() {
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (!power.isInteractive) {
             screenWentOff = true
-            wipe("locked")
+            if (lockedAt == 0L) lockedAt = stoppedAt
+            wipe("locked", lockedAt)
         } else {
             handler.postDelayed(wipeLater, WIPE_AFTER_MS)
         }
@@ -282,10 +294,10 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Forgets everything from this session, in the page and here. [reason] picks the page's message;
-     * [then] runs once the page has wiped (or straight away if there's no page).
+     * Forgets everything from this session, in the page and here. [reason] picks the page's message and
+     * [at] (elapsedRealtime) is when it happened; [then] runs once the page has wiped (or straight away if there's no page).
      */
-    private fun wipe(reason: String, then: (() -> Unit)? = null) {
+    private fun wipe(reason: String, at: Long = SystemClock.elapsedRealtime(), then: (() -> Unit)? = null) {
         wipes++
         handler.removeCallbacks(wipeLater)
         SharedFilesProvider.clear()
@@ -297,7 +309,9 @@ class MainActivity : Activity() {
         filePickerCallback?.onReceiveValue(null)
         filePickerCallback = null
         clearSecretClip(onlyIfExpired = false)
-        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe(${JSONObject.quote(reason)})") { then?.invoke() }
+        // [at] is on the phone's uptime clock; the page needs the time of day it happened.
+        val wallAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - at)
+        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe(${JSONObject.quote(reason)}, $wallAt)") { then?.invoke() }
         else then?.invoke()
     }
 
