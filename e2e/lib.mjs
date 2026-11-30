@@ -120,13 +120,13 @@ export async function mediaFile(name, makeCmd, mime = "application/octet-stream"
   const tmp = `/data/local/tmp/${name}`;
   await sh(`${makeCmd} > '${tmp}'`);
   await sh(`content delete --uri content://media/external/downloads --where "_display_name='${name}'"`);
-  await sh(`content insert --uri content://media/external/downloads --bind _display_name:s:${name} --bind mime_type:s:${mime} --bind is_pending:i:1`);
+  const ins = await sh(`content insert --uri content://media/external/downloads --bind _display_name:s:${name} --bind mime_type:s:${mime}`);
   const row = await sh(`content query --uri content://media/external/downloads --projection _id --where "_display_name='${name}'"`);
   const id = (/_id=(\d+)/.exec(row) || [])[1];
-  expect(id, `MediaStore didn't make ${name}: ${row}`);
+  expect(id, `MediaStore didn't make ${name}: ${row} ${ins}`);
   const uri = `content://media/external/downloads/${id}`;
-  await sh(`sh -c "content write --uri ${uri} < '${tmp}'"`);
-  await sh(`content update --uri ${uri} --bind is_pending:i:0`);
+  const w = await sh(`sh -c "content write --uri ${uri} < '${tmp}'" 2>&1`);
+  if (w) log(`  write ${name}: ${w}`);
   const info = await sh(`content query --uri ${uri} --projection _display_name:_size`);
   log(`  ${name}: ${uri} ${info}`);
   return uri;
