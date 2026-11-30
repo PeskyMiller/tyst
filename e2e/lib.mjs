@@ -83,7 +83,14 @@ export async function click(sel) {
   if (typing) await sleep(900);
   await page.locator(sel).first().click(); await sleep(450);
 }
-export async function tab(name) { await click(`.nav button:has-text('${name}')`); await sleep(300); }
+// Step and result screens have no tab bar: go back (like Android's back button) until it's there.
+export async function tab(name) {
+  for (let i = 0; i < 4 && !(await page.locator(`.nav button:has-text('${name}')`).isVisible().catch(() => false)); i++) {
+    await page.evaluate(() => { document.activeElement && document.activeElement.blur && document.activeElement.blur(); window.tystBack && window.tystBack(); });
+    await sleep(700);
+  }
+  await click(`.nav button:has-text('${name}')`); await sleep(300);
+}
 
 // Encrypts a short text with a passphrase and leaves the result on screen.
 export async function textResult(words = "hello from the emulator") {

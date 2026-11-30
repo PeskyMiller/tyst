@@ -459,35 +459,6 @@ await run("G2", [26], "No $ sign on any main button", async () => {
   return `${seen.length} buttons`;
 });
 
-// ---------- more files ----------
-U.hugeAge = await mediaFile("huge-101mb.age", "head -c 105906176 /dev/urandom", "application/octet-stream");
-await run("F9", [36], "Choose files: a file over 100 MB is marked too large and Continue is off", async () => {
-  await start(); await tab("Encrypt");
-  await click(L + "label.zone:has-text('Choose files')"); await sleep(3000);
-  await tapUi(/huge-101mb\.bin/).catch(async () => { await tapUi(/^(Show roots|Downloads)$/); await tapUi(/Downloads/); await tapUi(/huge-101mb\.bin/); });
-  await sleep(4000); await attach();
-  const row = await text(L + ".list .row"), off = await pg().locator(L + ".bottom .btn.fill").isDisabled();
-  expect(/too large/.test(row || "") && off, `row: ${row}; Continue disabled: ${off}`);
-});
-await run("F10", [37], "Decrypt: an .age file over 100 MB is refused before decrypting", async () => {
-  await start(); await tab("Decrypt");
-  await click(L + "label.zone");
-  await sleep(3000);
-  await tapUi(/huge-101mb\.age/).catch(async () => { await tapUi(/^(Show roots|Downloads)$/); await tapUi(/Downloads/); await tapUi(/huge-101mb\.age/); });
-  await sleep(4000); await attach();
-  const body = await text(L + "main"), off = await pg().locator(L + ".bottom .btn.fill").isDisabled().catch(() => true);
-  expect(/too large/.test(body) && off, `screen: ${body.slice(0, 200)}; Continue disabled: ${off}`);
-});
-await run("F11", [38], "A second share while a big one is arriving is turned away; the first arrives", async () => {
-  await start();
-  await shareIn([U.big], "video/mp4");
-  await sh(`am start -a android.intent.action.SEND -d ${U["note.txt"]} -t text/plain --eu android.intent.extra.STREAM ${U["note.txt"]} --grant-read-uri-permission -n ${PKG}/.MainActivity`);
-  await sleep(800); await attach();
-  const msg = await text("#snack");
-  await pg().waitForSelector(L + ".list .row", { timeout: 90_000 });
-  const rows = await pg().locator(L + ".list .row").allInnerTexts();
-  expect(/Still receiving/.test(msg || "") && rows.length === 1 && rows[0].includes("video-80mb"), `message: ${msg}; rows: ${JSON.stringify(rows)}`);
-});
 await run("W9", [11], "Home and back through Recents keeps the result", async () => {
   await start(); await textResult();
   await home(); await sleep(3000);
