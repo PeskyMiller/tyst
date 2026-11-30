@@ -308,10 +308,11 @@ class MainActivity : Activity() {
         pendingSave = null
         filePickerCallback?.onReceiveValue(null)
         filePickerCallback = null
+        val secretCopied = secretClipHash != null
         clearSecretClip(onlyIfExpired = false)
         // [at] is on the phone's uptime clock; the page needs the time of day it happened.
         val wallAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - at)
-        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe(${JSONObject.quote(reason)}, $wallAt)") { then?.invoke() }
+        if (pageReady) web.evaluateJavascript("window.tystWipe && window.tystWipe(${JSONObject.quote(reason)}, $wallAt, $secretCopied)") { then?.invoke() }
         else then?.invoke()
     }
 

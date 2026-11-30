@@ -971,7 +971,17 @@ const timeOf = at => {
   const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + t;
 };
-window.tystWipe = (reason, at) => {
+// Whether a wipe would take away anything the user could see or was in the middle of.
+function hasAnything() {
+  const E = S.enc, D = S.dec;
+  return !!(S.keys.length || S.hist.enc.length || S.hist.dec.length || S.work || receiving ||
+    E.files.length || E.text || E.pass || E.recips.length || E.result ||
+    D.file || D.text || D.pass || D.ids || D.result ||
+    [...document.querySelectorAll("textarea, input[type=password], input[type=text]:not(#keyname):not(#addname)")].some(el => el.value));
+}
+// [secretCopied]: Tyst also cleared a secret it had copied to the clipboard.
+window.tystWipe = (reason, at, secretCopied) => {
+  const had = hasAnything() || secretCopied === true, before = S.notice;
   wipes++;
   if (receiving) { receiving.abort(); receiving = null; }
   if (S.work) { S.work.cancel = true; busyStop(); }
@@ -983,7 +993,9 @@ window.tystWipe = (reason, at) => {
   for (const f of S.enc.files) if (f.bytes) f.bytes.fill(0);
   Object.assign(S, fresh(), { tab: S.tab });
   keySeq = 0;
-  S.notice = `Tyst wiped everything at ${timeOf(at)}, ` + (WIPED[reason] || "as it closed.");
+  // Only say so when something went: a note after every unlock would soon be ignored. An earlier
+  // note that's still showing stays.
+  S.notice = had ? `Tyst wiped everything at ${timeOf(at)}, ` + (WIPED[reason] || "as it closed.") : before;
   for (const el of document.querySelectorAll("input,textarea")) el.value = "";
   render({ instant: true });
 };
