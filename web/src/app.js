@@ -759,11 +759,11 @@ function sheet() {
       } }, "Add key"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
   } else if (s.kind === "keyopts") {
+    // No copying here: each half of the key is copied only from its own labelled part of the card,
+    // so the secret key can't be picked by mistake for the public one.
     const k = s.k;
     content = [h("h2", { class: "h" }, k.name), h("div", { class: "menu" },
       h("button", { type: "button", onclick: () => { k.showSecret = !k.showSecret; close(); } }, icon(k.showSecret ? "eyeOff" : "eye"), k.showSecret ? "Hide secret key" : "Show secret key"),
-      h("button", { type: "button", onclick: async () => { S.sheet = null; render(); snack((await copyText(k.id, true)) ? "Secret key copied" : "Copying is blocked here"); } }, icon("copy"), "Copy secret key"),
-      h("button", { type: "button", onclick: async () => { S.sheet = null; render(); snack((await copyText(k.pub)) ? "Public key copied (full)" : "Copying is blocked here"); } }, icon("copy"), "Copy full public key"),
       h("button", { type: "button", class: "danger", onclick: () => { S.sheet = { kind: "removekey", k }; render(); } }, icon("trash"), "Remove key"))];
   } else if (s.kind === "removekey") {
     const k = s.k;
