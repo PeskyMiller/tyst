@@ -164,7 +164,7 @@ const GARBLE = "abcdefghjkmnpqrstuvwxyz23456789#$%&*";
 const garble = () => GARBLE[Math.random() * GARBLE.length | 0];
 // "Decode" effect: random characters settle into the final text, left to right.
 function scramble(el, final, ms = 650) {
-  const set = v => { if ("value" in el && el.tagName === "INPUT") el.value = v; else el.textContent = v; };
+  const set = v => { if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") el.value = v; else el.textContent = v; };
   if (reduced()) { set(final); return; }
   const t0 = performance.now();
   const tick = t => {
@@ -219,7 +219,14 @@ function nav() {
       h("span", { class: "pill" }, icon(ic)), label)));
 }
 function passField(id, value, show, oninput, ontoggle, label = "Passphrase") {
-  const input = h("input", { id, type: show ? "text" : "password", value, autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", oninput: e => { oninput(e.target.value); x.hidden = !e.target.value; } });
+  // Shown, it wraps onto more lines, so a long passphrase can be read whole even with large text.
+  // Hidden, it's an ordinary password field. Either way it holds one line: Enter adds nothing.
+  const fit = el => { if (el.tagName === "TEXTAREA" && !CSS.supports("field-sizing", "content")) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; } };
+  const input = h(show ? "textarea" : "input", { id, ...(show ? { rows: 1 } : { type: "password" }), autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+    onkeydown: e => { if (e.key === "Enter") e.preventDefault(); },
+    oninput: e => { const v = e.target.value.replace(/[\r\n]+/g, ""); if (v !== e.target.value) e.target.value = v; oninput(v); x.hidden = !v; fit(e.target); } });
+  input.value = value;
+  if (show) requestAnimationFrame(() => fit(input));
   const x = h("button", { class: "ib clr", type: "button", "aria-label": "Clear passphrase", hidden: !value || null, onclick: () => { input.value = ""; oninput(""); x.hidden = true; input.focus(); } }, icon("close"));
   return h("div", { class: "field" }, h("label", { for: id }, label), input, x,
     h("button", { class: "ib", type: "button", "aria-label": show ? "Hide passphrase" : "Show passphrase", "aria-pressed": String(show), onclick: ontoggle }, icon(show ? "eye" : "eyeOff")));

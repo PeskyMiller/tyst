@@ -436,7 +436,7 @@ await run("E1", [9], "After encrypting to a key, the next file starts with no ke
   expect(on === 0 && /No keys added yet/.test(body), `chosen chips: ${on}; method: ${method}`);
   expect(/Public key/.test(method || ""), `method: ${method}`);
 });
-// At 130% the generated passphrase must fit. At 200% it doesn't (known; logged, not failed, until decided).
+// A generated passphrase can be read whole, even with the largest text: shown, its field wraps.
 async function passFit(scale) {
   await sh(`settings put system font_scale ${scale}`); await sleep(4000); await attach();
   await tab("Encrypt");
@@ -444,18 +444,20 @@ async function passFit(scale) {
   await pg().locator(L + "textarea").fill("x");
   await click(L + ".bottom .btn.fill");
   await click(L + "button:has-text('Generate')");
+  await sleep(1200);
   await shot(`G1-font-${scale}`);
-  return pg().evaluate(() => { const i = document.querySelector("#pass"); return [i.scrollWidth, i.clientWidth]; });
+  return pg().evaluate(() => { const i = document.querySelector("#pass"); return [i.scrollWidth, i.clientWidth, i.scrollHeight, i.clientHeight]; });
 }
-await run("G1", [14], "Larger font (130%): a generated passphrase fits its field", async () => {
-  await start();
+await run("G1", [14], "Larger text (130% and 200%): a generated passphrase can be read whole", async () => {
   try {
-    const big = await passFit(1.3);
-    await start();
-    const max = await passFit(2.0);
-    log(`  known issue: at 200% the passphrase takes ${max[0]}px in a ${max[1]}px field`);
-    expect(big[0] <= big[1] + 2, `at 130%: ${big[0]}px of text in ${big[1]}px`);
-    return `130%: ${big[0]} ≤ ${big[1]} px; 200%: ${max[0]} in ${max[1]} px (known)`;
+    const out = [];
+    for (const scale of [1.3, 2.0]) {
+      await start();
+      const [sw, cw, sh2, ch] = await passFit(scale);
+      expect(sw <= cw + 2 && sh2 <= ch + 2, `at ${scale * 100}%: ${sw}×${sh2} px of text in a ${cw}×${ch} px field`);
+      out.push(`${scale * 100}%: ${cw}×${ch} px`);
+    }
+    return out.join("; ");
   } finally { await sh("settings put system font_scale 1.0"); await sleep(3000); }
 });
 await run("G2", [26], "No $ sign on any main button", async () => {
