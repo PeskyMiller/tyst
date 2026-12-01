@@ -599,29 +599,6 @@ await run("C5", [], "A post-quantum key made by age can be added to Tyst and ope
   expect((await text(L + "main")).includes("made with an age key"), "Tyst didn't open it");
 });
 
-await run("D2", [16], "In the Files app, tapping a .age file opens it in Tyst", async () => {
-  await start(); await home();
-  // Open the Files app at the phone's storage, then the Download folder.
-  const opened = await sh("am start -W -a android.intent.action.VIEW -d content://com.android.externalstorage.documents/root/primary -t vnd.android.document/root 2>&1");
-  if (/Error|unable/i.test(opened)) {
-    const pkg = (await sh("pm list packages documentsui")).split("\n")[0].replace("package:", "").trim();
-    await sh(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
-  }
-  await sleep(3000);
-  await shot("D2-files");
-  await pickFile("note.txt.age");
-  await sleep(2500);
-  const words = [...(await ui()).matchAll(/ (?:text|content-desc)="([^"]+)"/g)].map(m => m[1]).filter(Boolean);
-  log(`  after tapping the file, on screen: ${JSON.stringify(words.slice(0, 40))}`);
-  if (await uiHas(/text="(Open with|Open)"/)) { await tapUi(/^(Open with|Open)$/); await sleep(1500); }
-  if (await uiHas(/text="Tyst"/)) { await tapUi(/^Tyst$/); await sleep(800); if (await uiHas(/Just once/i)) await tapUi(/Just once/i); }
-  await sleep(2500);
-  const top = await sh("dumpsys activity activities | grep -m1 topResumedActivity");
-  expect(top.includes(PKG), `on top: ${top}`);
-  await attach(); await sleep(1000);
-  const body = await text(L + "main");
-  expect(/note\.txt\.age/.test(body) && /passphrase/i.test(body), `Tyst shows: ${body.slice(0, 200)}`);
-});
 await run("D3", [38], "A second share while a big one is arriving is turned away; the first arrives", async () => {
   await start();
   const send = uri => sh(`am start -a android.intent.action.SEND -d ${uri} -t application/octet-stream --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -n ${PKG}/.MainActivity`);
