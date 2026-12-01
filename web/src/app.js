@@ -404,6 +404,7 @@ function encLock() {
           onclick: () => { if (has(k.pub)) { E.recips = E.recips.filter(r => r.key !== k.pub); E.err = ""; render(); } else addKey(k.pub, k.name); } },
           icon(has(k.pub) ? "check" : "key", true), k.name))),
       err,
+      E.recips.some(r => !r.pq) ? h("p", { class: "support warn", role: "status" }, "Classic keys aren't safe against future quantum computers. If you can, ask for a post-quantum key (it starts with age1pq1).") : null,
       // Keys removed this session (backed up, or they'd have been refused): a reminder that stays as
       // long as the key is chosen, not a message that's gone before it's read.
       ...E.recips.map(r => S.removed.find(x => x.pub === r.key)).filter(Boolean).map(g =>
@@ -602,7 +603,7 @@ async function runDecrypt(opts, quiet) {
   busyStop();
   const name = D.file.fromText ? "decrypted.txt" : c.decryptedName(D.file.name);
   const img = c.imageType(out); const text = img || !c.isPlainTextName(name) ? null : c.asText(out);
-  const item = { name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, saved: false, time: timeNow(), fresh: true };
+  const item = { classic: D.info === "key" || D.info === "mixed", name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, saved: false, time: timeNow(), fresh: true };
   S.hist.dec.unshift(item);
   if (opts.identities) forgetPastedSecret();   // a key pasted to open this file isn't needed on the clipboard now
   S.notice = null;
@@ -624,6 +625,7 @@ function decDone() {
   if (it.fresh) { it.fresh = false; decodeIn([[nameEl, it.name]]); }
   return h("div", { class: "screen" }, appBar("Decrypted", { close }),
     h("main", { class: "body" }, preview,
+      it.classic ? h("p", { class: "support warn", style: "margin:0" }, "This file was locked to a classic key, which isn't safe against future quantum computers. Keep it safe by encrypting it again with a post-quantum key.") : null,
       h("div", { class: "rt" }, nameEl, h("div", { class: "d" }, c.fmtBytes(it.bytes.length) + (it.saved ? " · saved" : ""))),
       h("div", { class: "btns" },
         h("button", { class: "btn " + (it.saved ? "tonal" : "fill"), type: "button", onclick: async () => {
@@ -671,6 +673,7 @@ function keyCard(k) {
     h("span", { class: "chev" }, icon("chev")));
   card.append(head, h("div", { class: "acc" }, h("div", {},
     h("div", { class: "pad", style: "padding-top:4px" },
+      k.pq ? null : h("p", { class: "support warn", style: "margin:0 0 8px" }, "Classic key: not safe against future quantum computers. Make a new key, and re-encrypt files locked to this one with it."),
       h("div", { class: "btns" }, icon("unlock"), h("b", { style: "color:var(--hi)" }, "Public key"), h("span", { class: "tag" }, "Safe to share")),
       h("p", { class: "muted", style: "color:var(--ink)" }, "Give this to people who want to send you files. It can lock files for you, but can't open anything."),
       pubEl,
@@ -732,14 +735,11 @@ function sheet() {
   let content;
   if (s.kind === "newkey") {
     const name = h("input", { id: "keyname", type: "text", value: S.keys.length ? "Key " + (keySeq + 1) : "My key", autocapitalize: "words" });
-    const opt = (v, title, badge, desc, checked) => h("label", { class: "opt" }, h("input", { type: "radio", name: "kt", value: v, checked: checked || null }),
-      h("span", {}, h("b", {}, title), badge ? h("span", { class: "tag", style: "margin-left:8px;min-height:24px" }, badge) : null, h("span", { class: "d" }, desc)));
+    // Post-quantum only: age itself no longer considers classic (X25519) keys safe for the long term.
     content = [h("h2", { class: "h" }, "Make a key"),
       h("div", {}, h("div", { class: "field" }, h("label", { for: "keyname" }, "Name"), name), h("div", { class: "support" }, "Only shown in Tyst, to tell your keys apart.")),
-      h("div", { role: "radiogroup", "aria-label": "Key type", style: "display:flex;flex-direction:column;gap:8px" },
-        opt("pq", "Strongest", "Recommended", "Post-quantum. Senders need Tyst or a recent version of age (1.3+).", true),
-        opt("classic", "Most compatible", null, "Classic. Works with every version of age.")),
-      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: e => makeKey(name.value.trim(), document.querySelector('input[name="kt"]:checked').value === "pq", e.currentTarget) }, "Make key"),
+      h("p", { class: "muted", style: "margin:0" }, "A post-quantum key, safe against future quantum computers. Senders need Tyst or age 1.3 or newer."),
+      h("button", { class: "btn fill", type: "button", style: "min-height:54px", onclick: e => makeKey(name.value.trim(), true, e.currentTarget) }, "Make key"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];
   } else if (s.kind === "addkey") {
     const name = h("input", { id: "addname", type: "text", value: S.keys.length ? "Key " + (keySeq + 1) : "My key", autocapitalize: "words" });

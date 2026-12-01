@@ -96,8 +96,9 @@ test("checkRecipient accepts real keys and explains bad ones", async () => {
   assert.match(c.checkRecipient(k.pub.slice(0, -3)).error, /isn't valid/);
 });
 
-// From the security review: hybrid "tag" post-quantum keys must count as post-quantum.
-test("tag post-quantum keys can't be mixed with classic keys", async () => {
+// age 1.4 changed how files for hardware keys are written; the library still writes the old, linkable
+// way, so Tyst refuses hardware-key (age1tag…) recipients, classic and post-quantum, until it can.
+test("hardware-key recipients are refused, also when encrypting", async () => {
   const W = new URL("../node_modules/", import.meta.url).href;
   const { ml_kem768 } = await import(W + "@noble/post-quantum/ml-kem.js");
   const { p256 } = await import(W + "@noble/curves/nist.js");
@@ -105,10 +106,11 @@ test("tag post-quantum keys can't be mixed with classic keys", async () => {
   const b = new Uint8Array(1249);
   b.set(ml_kem768.keygen().publicKey); b.set(p256.getPublicKey(p256.utils.randomSecretKey(), false), 1184);
   const tagpq = bech32.encode("age1tagpq", bech32.toWords(b), false);
-  assert.equal(c.checkRecipient(tagpq).pq, true);
+  const tag = bech32.encode("age1tag", bech32.toWords(p256.getPublicKey(p256.utils.randomSecretKey(), true)), false);
+  for (const r of [tagpq, tag]) assert.match(c.checkRecipient(r).error, /Hardware-key recipients/);
+  await assert.rejects(c.encryptArmored("x", { recipients: [tagpq] }), /Hardware-key recipients/);
   const classic = await c.newKey(false), pq = await c.newKey(true);
-  await assert.rejects(c.encryptArmored("x", { recipients: [tagpq, classic.pub] }), /can't be mixed/);
-  await c.encryptArmored("x", { recipients: [tagpq, pq.pub] });   // both post-quantum: fine
+  await assert.rejects(c.encryptArmored("x", { recipients: [pq.pub, classic.pub] }), /can't be mixed/);
   assert.match(c.checkRecipient("age1zzz").error, /isn't valid/);
   assert.match(c.checkRecipient("hello").error, /start with age1/);
 });

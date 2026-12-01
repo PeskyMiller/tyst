@@ -11,7 +11,7 @@ export function parseIdentities(text) {
 
 // The kinds of public key Tyst encrypts to, longest prefix first, and whether each is post-quantum.
 // Anything else is refused, so a new kind can't slip past the mixing check below.
-const RECIPIENT_KINDS = [["age1tagpq1", true], ["age1pq1", true], ["age1tag1", false], ["age1", false]];
+const RECIPIENT_KINDS = [["age1pq1", true], ["age1", false]];
 
 // Checks one public key. Returns { key, pq } or { error } with a message for people.
 export function checkRecipient(input) {
@@ -20,6 +20,9 @@ export function checkRecipient(input) {
   if (/^AGE-SECRET-KEY-/i.test(r)) return { secret: true, error: "That's a secret key. Never share it: anyone who has it can open your files. To use it yourself, go to Keys › I already have a key." };
   if (/^AGE-PLUGIN-/i.test(r)) return { error: "That's a plugin key, not a public key. Use the age1… public key." };
   if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
+  // Hardware keys: age 1.4 changed how files for them are written (the old way lets files sent to the
+  // same person be linked), and the library Tyst uses still writes the old way.
+  if (/^age1tag/i.test(r)) return { error: "Hardware-key recipients (age1tag…) aren't supported yet. Use an age1pq1… public key." };
   const kind = RECIPIENT_KINDS.find(([prefix]) => r.toLowerCase().startsWith(prefix));
   if (!kind) return { error: "That isn't a public key. Public keys start with age1." };
   try { new age.Encrypter().addRecipient(r); } catch { return { error: "That public key isn't valid. Check that you copied all of it." }; }

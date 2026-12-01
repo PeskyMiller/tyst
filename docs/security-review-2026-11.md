@@ -119,3 +119,18 @@ have (wipe checks after each wait, duplicates refused, name shown as text); key 
 workflows (read-only permissions, actions pinned to exact commits, no inline inputs in scripts, npm
 install scripts off, no secrets); the pinned Gradle download and wrapper check; no debuggable flag or
 debugging code in the release build.
+
+## age 1.4.0: post-quantum by default (0.8.21)
+
+age 1.4.0 (December 2026) says classic X25519 keys are no longer safe for files that must stay secret
+for a long time, because of new estimates of when quantum computers could break them, and that files
+locked to them should be re-encrypted to post-quantum keys. Tyst follows it:
+
+- New keys are post-quantum only; the "Most compatible" (classic) choice is gone.
+- Classic keys still work, so old files can be opened: adding one, encrypting to one, or opening a file
+  locked to one shows a warning and suggests a post-quantum key or re-encrypting.
+- Hardware-key recipients (age1tag…) are refused for now. age 1.4.0 writes files for them in a new way,
+  because the old way lets files sent to the same person be linked, and the library Tyst uses
+  (age-encryption 0.3.1) still writes the old way.
+- Passphrase files use scrypt, which age labels post-quantum; they aren't affected.
+- The device tests now check compatibility against age 1.4.0.
