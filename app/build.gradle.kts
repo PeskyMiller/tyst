@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -38,10 +37,6 @@ android {
         includeInApk = false
         includeInBundle = false
     }
-}
-
-kotlin {
-    jvmToolchain(17)
 }
 
 // Tyst has no library dependencies on purpose: only Android itself and the Kotlin standard library.

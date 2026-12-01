@@ -1,4 +1,6 @@
-# Temporary: finds the newest build tools and records their checksums. Runs only on the tools-update branch.
+# Temporary: moves the build to Gradle 9.9.3 and Android's build plugin 9.5.3, records the checksum of
+# every build tool downloaded (gradle/verification-metadata.xml), and prints the new files for review.
+# Runs only on the tools-update branch.
 name: Tools update
 on:
   push:
@@ -6,11 +8,44 @@ on:
 permissions:
   contents: read
 jobs:
-  versions:
+  update:
     runs-on: ubuntu-latest
+    env:
+      GRADLE_VERSION: 9.9.3
     steps:
-      - name: Newest versions
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Point the wrapper at the new Gradle, with its published checksum
         run: |
-          echo "GRADLE $(curl -s https://services.gradle.org/versions/current | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')"
-          curl -s https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/maven-metadata.xml | grep -oE '<version>[0-9]+\.[0-9]+\.[0-9]+</version>' | sed 's/<[^>]*>//g' | sort -V | tail -6 | sed 's/^/AGP /'
-          curl -s https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/maven-metadata.xml | grep -oE '<version>[0-9]+\.[0-9]+\.[0-9]+</version>' | sed 's/<[^>]*>//g' | sort -V | tail -3 | sed 's/^/KOTLIN /'
+          SHA=$(curl -sfL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip.sha256")
+          echo "GRADLE_SHA $SHA"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          sed -i "s|^distributionUrl=.*|distributionUrl=https\\\\://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip|; s|^distributionSha256Sum=.*|distributionSha256Sum=${SHA}|" gradle/wrapper/gradle-wrapper.properties
+          cat gradle/wrapper/gradle-wrapper.properties
+      - name: Build once, recording the checksum of every download
+        run: |
+          rm gradle/verification-metadata.xml
+          ./gradlew --no-daemon --write-verification-metadata sha256 assembleDebug assembleRelease
+      - name: Update the wrapper itself to the new version
+        run: ./gradlew --no-daemon wrapper --gradle-version "$GRADLE_VERSION" --distribution-type bin --gradle-distribution-sha256-sum "$SHA"
+      - name: Build again with checksums enforced, and from a clean state
+        run: ./gradlew --no-daemon clean assembleDebug assembleRelease
+      - name: Check the app still requests no permissions; compare sizes
+        run: |
+          AAPT2="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2"
+          for APK in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
+            echo "== $APK $(stat -c %s "$APK") bytes"
+            "$AAPT2" dump permissions "$APK"
+            if "$AAPT2" dump permissions "$APK" | grep -q "uses-permission"; then exit 1; fi
+          done
+      - name: Print the new files
+        run: |
+          git status --short
+          for f in gradle/verification-metadata.xml gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties gradlew gradlew.bat; do
+            echo "FILE $f $(sha256sum "$f" | cut -c1-64)"
+            base64 -w0 "$f" | fold -w 6000 | sed "s|^|B64 $f |"
+          done
