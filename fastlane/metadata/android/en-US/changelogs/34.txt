@@ -1,0 +1,1 @@
+Signed so that anyone, F-Droid included, can rebuild Tyst and check it matches this release. No changes to the app.

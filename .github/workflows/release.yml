@@ -126,9 +126,11 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS"
           "$BT/zipalign" -c -P 16 4 unsigned.apk
           # The password is read from the environment, never put on the command line.
+          # --alignment-preserved: only add the signature, change nothing else, so anyone (F-Droid
+          # included) can rebuild the app and check it's identical apart from the signature.
           "$BT/apksigner" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias tyst \
             --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
-            --out "tyst-$VERSION.apk" unsigned.apk
+            --alignment-preserved --out "tyst-$VERSION.apk" unsigned.apk
           rm -f "$KS"
 
       - name: Check the signature is the published key's
@@ -146,6 +148,20 @@ jobs:
           [ "$(wc -l <<< "$GOT")" -eq 1 ] || { echo "::error::More than one signing certificate: $GOT"; exit 1; }
           [ "$GOT" = "$KEY_FINGERPRINT" ] || { echo "::error::Signed with $GOT, expected $KEY_FINGERPRINT."; exit 1; }
           echo "Signed with the published key: $GOT"
+
+      - name: Check signing added nothing but the signature (what F-Droid checks)
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/req.txt" <<'REQ'
+          apksigcopier==1.1.1 --hash=sha256:0834bb7d6f3607bb0994cf8cd2e26b8f0c9d481e13b75872e0fa9cec052e519b
+          click==8.5.1 --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
+          REQ
+          python3 -m pip install --quiet --require-hashes -r "$RUNNER_TEMP/req.txt"
+          export PATH="$HOME/.local/bin:$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1):$PATH"
+          apksigcopier compare "tyst-$VERSION.apk" --unsigned unsigned.apk
+          echo "The signed app is the built app plus a signature."
 
       - name: Hand the signed app to the publishing job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
