@@ -59,7 +59,8 @@ jobs:
           python3 -m pip install --quiet --require-hashes -r "$RUNNER_TEMP/req.txt"
           UNSIGNED=app/build/outputs/apk/release/app-release-unsigned.apk
           sha256sum "$UNSIGNED" "published/tyst-$VERSION.apk"
-          if python3 -m apksigcopier compare "published/tyst-$VERSION.apk" --unsigned "$UNSIGNED"; then
+          export PATH="$HOME/.local/bin:$PATH"
+          if apksigcopier compare "published/tyst-$VERSION.apk" --unsigned "$UNSIGNED"; then
             echo "REPRODUCIBLE: the rebuild of $VERSION matches the signed release."
           else
             echo "::error::The rebuild of $VERSION differs from the signed release."
