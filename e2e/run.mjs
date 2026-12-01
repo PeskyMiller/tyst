@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import * as age from "../web/node_modules/age-encryption/dist/index.js";
 import {
   connect, start, attach, pg, sh, sleep, L, home, lock, unlock, openFromIcon, clock, hm, shot, log, check, expect,
-  text, note, click, tab, textResult, hasResult, tapUi, uiHas, mediaFile, shareIn, openWith, results, OUT, PKG,
+  text, note, click, tab, textResult, hasResult, tapUi, uiHas, ui, pickFile, mediaFile, shareIn, openWith, results, OUT, PKG,
 } from "./lib.mjs";
 
 const only = process.env.E2E_ONLY ? new RegExp(process.env.E2E_ONLY) : null;
@@ -609,8 +609,7 @@ await run("D2", [16], "In the Files app, tapping a .age file opens it in Tyst", 
   }
   await sleep(3000);
   await shot("D2-files");
-  await tapUi(/^Download$/).catch(() => {});
-  await tapUi(/note\.txt\.age/);
+  await pickFile("note.txt.age");
   await sleep(2500);
   if (await uiHas(/text="Tyst"/)) { await tapUi(/^Tyst$/); await sleep(800); if (await uiHas(/Just once/i)) await tapUi(/Just once/i); }
   await sleep(2500);
@@ -633,7 +632,7 @@ await run("D3", [38], "A second share while a big one is arriving is turned away
 async function pickHuge(tabName, zoneSel, name) {
   await start(); await tab(tabName);
   await click(zoneSel); await sleep(3000);
-  const how = await tapUi(new RegExp(name.replace(/\./g, "\\."))).catch(async () => { await tapUi(/^(Show roots|Downloads)$/); await tapUi(/Downloads/); return tapUi(new RegExp(name.replace(/\./g, "\\."))); });
+  const how = await pickFile(name);
   await sleep(3000);
   const top = await sh("dumpsys activity activities | grep -m1 topResumedActivity");
   log(`  tapped ${how}; on top now: ${top}`);

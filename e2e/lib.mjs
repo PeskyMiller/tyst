@@ -115,10 +115,13 @@ export async function ui() {
 export async function tapUi(re, { tries = 10 } = {}) {
   for (let i = 0; i < tries; i++) {
     const xml = await ui();
-    for (const m of xml.matchAll(/<node [^>]*>/g)) {
-      const n = m[0];
-      const t = (/ text="([^"]*)"/.exec(n) || [])[1] || "", d = (/ content-desc="([^"]*)"/.exec(n) || [])[1] || "";
-      if (re.test(t) || re.test(d)) {
+    const nodes = [...xml.matchAll(/<node [^>]*>/g)].map(m => m[0]);
+    const attr = (n, k) => (new RegExp(` ${k}="([^"]*)"`).exec(n) || [])[1] || "";
+    // Visible text first; then descriptions, but never a file's small "Preview the file" button.
+    const hit = nodes.find(n => re.test(attr(n, "text"))) || nodes.find(n => re.test(attr(n, "content-desc")) && !/^Preview/.test(attr(n, "content-desc")));
+    for (const n of hit ? [hit] : []) {
+      const t = attr(n, "text"), d = attr(n, "content-desc");
+      {
         const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(n);
         if (!b) continue;
         const x = (+b[1] + +b[3]) >> 1, y = (+b[2] + +b[4]) >> 1;
@@ -132,6 +135,14 @@ export async function tapUi(re, { tries = 10 } = {}) {
   throw new Error(`Nothing on screen matches ${re}`);
 }
 export async function uiHas(re) { return re.test(await ui()); }
+// In Android's file picker or Files app: tap a file by name, searching for it if it isn't on screen.
+export async function pickFile(name) {
+  const re = new RegExp("^" + name.replace(/[.()]/g, "\\$&") + "$");
+  try { return await tapUi(re, { tries: 2 }); } catch {}
+  await tapUi(/^Search/, { tries: 3 });
+  await sh(`input text '${name.replace(/'/g, "")}'`); await sh("input keyevent KEYCODE_ENTER"); await sleep(2500);
+  return tapUi(re);
+}
 
 // ---------- files the way other apps hand them over ----------
 // Puts a file in Downloads through MediaStore, owned by the shell, and returns its content:// URI.
