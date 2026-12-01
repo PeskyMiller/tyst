@@ -1,6 +1,7 @@
 // Tyst's device tests: what the test sheet asks a person to check on a phone, run on an emulator.
 // Each check names the sheet rows it covers. Results go to e2e-out/ (log, results.json, screenshots).
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import * as age from "../web/node_modules/age-encryption/dist/index.js";
 import {
   connect, start, attach, pg, sh, sleep, L, home, lock, unlock, openFromIcon, clock, hm, shot, log, check, expect,
@@ -480,6 +481,175 @@ await run("W9", [11], "Home and back through Recents keeps the result", async ()
   expect(top.includes(PKG), `on top: ${top}`);
   await attach();
   expect(await hasResult(), "the result is gone");
+});
+
+// ---------- what used to need a person: looks, sharing, the Files app, age on a computer ----------
+const AGEGO = process.env.AGEGO || new URL("./agego/agego", import.meta.url).pathname;
+const agego = (...a) => execFileSync(AGEGO, a, { encoding: "utf8" });
+
+await run("A1", [3], "About shows the version", async () => {
+  await start(); await tab("Encrypt");
+  await click(L + "[aria-label='About Tyst']"); await sleep(800);
+  const v = await pg().evaluate(() => window.TystNative.version());
+  const label = await pg().locator(".logo").getAttribute("aria-label");
+  expect((label || "").includes(`version ${v}`), `About's header: ${label} (app says ${v})`);
+  return `v${v}`;
+});
+await run("A2", [27, 21], "Keys intro: no pictures above a left-aligned heading, small number squares; two buttons at the bottom", async () => {
+  await start(); await tab("Keys");
+  const r = await pg().evaluate(sel => {
+    const main = document.querySelector(sel + "main"), h = main.querySelector("h1, .h");
+    const before = []; for (let n = main.firstElementChild; n && n !== h && !n.contains(h); n = n.nextElementSibling) before.push(n.tagName + "." + n.className);
+    const nums = [...main.querySelectorAll(".ol .num")].map(n => { const b = n.getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height)]; });
+    const btns = [...document.querySelectorAll(sel + ".bottom .btn")].map(b => b.textContent.trim());
+    return { before, align: getComputedStyle(h).textAlign, nums, btns, svgAbove: before.some(t => /svg|icon|art/i.test(t)) };
+  }, L);
+  expect(!r.svgAbove && /left|start/.test(r.align), `above the heading: ${JSON.stringify(r.before)}; heading aligned ${r.align}`);
+  expect(r.nums.length === 3 && r.nums.every(([w, h]) => w <= 40 && h <= 40 && Math.abs(w - h) <= 4), `number boxes: ${JSON.stringify(r.nums)}`);
+  expect(JSON.stringify(r.btns) === JSON.stringify(["Make my key", "I already have a key"]), `buttons: ${JSON.stringify(r.btns)}`);
+});
+await run("B2", [41], "Share under Public key hands over only the public key", async () => {
+  await start(); await newKey();
+  const pub = await copyPub(0);
+  await click(`${card(0)} >> .btn:has-text('Share')`); await sleep(2500);
+  const xml = await ui();
+  await shot("B2-share");
+  await sh("input keyevent KEYCODE_BACK"); await sleep(1000);
+  expect(xml.includes(pub.slice(0, 20)) && !xml.includes("AGE-SECRET-KEY"), `share sheet preview doesn't show only the public key`);
+});
+
+await run("C1", [22], "Tyst's passphrase file opens with age (the official Go library)", async () => {
+  await start();
+  await textResult("from Tyst to age");
+  await sh("rm -f /sdcard/Download/message.txt.age");
+  await click(L + ".ib[aria-label^='More options']");
+  await click(".sheet .menu button:has-text('Save as .age file')");
+  await sleep(2500); await tapUi(/^(SAVE|Save)$/); await sleep(3000);
+  execFileSync("adb", ["pull", "/sdcard/Download/message.txt.age", "/tmp/c1.age"]);
+  agego("dec-pass", PASS, "/tmp/c1.age", "/tmp/c1.txt");
+  const out = fs.readFileSync("/tmp/c1.txt", "utf8");
+  expect(out === "from Tyst to age", `age decrypted: ${JSON.stringify(out)}`);
+});
+await run("C2", [23, 51], "A file encrypted by age with a passphrase opens in Tyst", async () => {
+  fs.writeFileSync("/tmp/c2.txt", "Hello world from age\n");
+  agego("enc-pass", PASS, "/tmp/c2.txt", "/tmp/c2.txt.age");
+  await device.push(fs.readFileSync("/tmp/c2.txt.age"), "/data/local/tmp/c2.txt.age.src");
+  const uri = await mediaFile("c2.txt.age", "cat /data/local/tmp/c2.txt.age.src");
+  await start();
+  await openWith(uri, "application/octet-stream"); await attach(); await sleep(1000);
+  if (await pg().locator(L + ".bottom .btn.fill:has-text('Continue')").count()) await click(L + ".bottom .btn.fill");
+  await pg().locator("#dpass").fill(PASS);
+  await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector(L + ".preview", { timeout: 60_000 }); await sleep(800);
+  if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
+  const body = await text(L + "main");
+  expect(body.includes("Hello world from age"), `Tyst shows: ${body.slice(0, 200)}`);
+});
+async function keyRoundTrip(classic) {
+  await start(); await newKey({ classic });
+  const pub = await copyPub(0);
+  await click(`${card(0)} >> .btn:has-text('Copy to password manager')`);
+  const secret = await clip();
+  // age → Tyst: age encrypts to Tyst's public key; Tyst picks its key by itself.
+  fs.writeFileSync("/tmp/k.txt", "to your key, from age\n");
+  agego("enc-key", pub, "/tmp/k.txt", "/tmp/k.txt.age");
+  await device.push(fs.readFileSync("/tmp/k.txt.age"), "/data/local/tmp/k.txt.age.src");
+  const uri = await mediaFile(`k-${classic ? "classic" : "pq"}.txt.age`, "cat /data/local/tmp/k.txt.age.src");
+  await openWith(uri, "application/octet-stream"); await sleep(1500);
+  if (await pg().locator(L + ".bottom .btn.fill:has-text('Continue')").count()) await click(L + ".bottom .btn.fill");
+  if (await pg().locator(L + ".bottom .btn.fill:has-text('Decrypt')").count()) await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector(L + ".preview", { timeout: 60_000 }); await sleep(800);
+  if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
+  const body = await text(L + "main");
+  expect(body.includes("to your key, from age"), `Tyst shows: ${body.slice(0, 200)}`);
+  // Tyst → age: Tyst encrypts to its key; age decrypts with the backed-up secret key.
+  await toLockStep();
+  await pg().locator(L + "textarea").count();
+  await click(L + ".chips .chip:not(:has-text('Paste')) >> nth=0");
+  await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector(L + ".done", { timeout: 30_000 }); await sleep(600);
+  await click(L + ".btn:has-text('Copy as text')").catch(async () => { await click(L + ".ib[aria-label^='More options']"); await click(".sheet .menu button:has-text('Copy as text')"); });
+  fs.writeFileSync("/tmp/t.age", await clip());
+  agego("dec-key", secret, "/tmp/t.age", "/tmp/t.txt");
+  const out = fs.readFileSync("/tmp/t.txt", "utf8");
+  expect(out === "for the key tests", `age decrypted: ${JSON.stringify(out)}`);
+  return pub.slice(0, 12) + "…";
+}
+await run("C3", [25], "Post-quantum key: age encrypts to Tyst's key and Tyst opens it; Tyst encrypts and age opens it", () => keyRoundTrip(false));
+await run("C4", [], "Classic key: the same round trip both ways", () => keyRoundTrip(true));
+await run("C5", [], "A post-quantum key made by age can be added to Tyst and opens age's files", async () => {
+  const [id, rcpt] = agego("keygen-pq").trim().split("\n");
+  fs.writeFileSync("/tmp/k5.txt", "made with an age key\n");
+  agego("enc-key", rcpt, "/tmp/k5.txt", "/tmp/k5.txt.age");
+  await device.push(fs.readFileSync("/tmp/k5.txt.age"), "/data/local/tmp/k5.txt.age.src");
+  const uri = await mediaFile("k5.txt.age", "cat /data/local/tmp/k5.txt.age.src");
+  await start(); await setClip(id);
+  await tab("Keys");
+  await click(L + ".btn:has-text('I already have a key')");
+  await click(".sheet .chip:has-text('Paste')");
+  await click(".sheet .btn.fill:has-text('Add key')");
+  await pg().waitForSelector(L + ".card", { timeout: 30_000 }); await sleep(800);
+  const pub = await copyPub(0);
+  expect(pub === rcpt, `Tyst worked out ${pub.slice(0, 20)}…, age says ${rcpt.slice(0, 20)}…`);
+  await openWith(uri, "application/octet-stream"); await sleep(1500);
+  if (await pg().locator(L + ".bottom .btn.fill:has-text('Continue')").count()) await click(L + ".bottom .btn.fill");
+  if (await pg().locator(L + ".bottom .btn.fill:has-text('Decrypt')").count()) await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector(L + ".preview", { timeout: 60_000 }); await sleep(800);
+  if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
+  expect((await text(L + "main")).includes("made with an age key"), "Tyst didn't open it");
+});
+
+await run("D2", [16], "In the Files app, tapping a .age file opens it in Tyst", async () => {
+  await start(); await home();
+  // Open the Files app at the phone's storage, then the Download folder.
+  const opened = await sh("am start -W -a android.intent.action.VIEW -d content://com.android.externalstorage.documents/root/primary -t vnd.android.document/root 2>&1");
+  if (/Error|unable/i.test(opened)) {
+    const pkg = (await sh("pm list packages documentsui")).split("\n")[0].replace("package:", "").trim();
+    await sh(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  }
+  await sleep(3000);
+  await shot("D2-files");
+  await tapUi(/^Download$/).catch(() => {});
+  await tapUi(/note\.txt\.age/);
+  await sleep(2500);
+  if (await uiHas(/text="Tyst"/)) { await tapUi(/^Tyst$/); await sleep(800); if (await uiHas(/Just once/i)) await tapUi(/Just once/i); }
+  await sleep(2500);
+  const top = await sh("dumpsys activity activities | grep -m1 topResumedActivity");
+  expect(top.includes(PKG), `on top: ${top}`);
+  await attach(); await sleep(1000);
+  const body = await text(L + "main");
+  expect(/note\.txt\.age/.test(body) && /passphrase/i.test(body), `Tyst shows: ${body.slice(0, 200)}`);
+});
+await run("D3", [38], "A second share while a big one is arriving is turned away; the first arrives", async () => {
+  await start();
+  const send = uri => sh(`am start -a android.intent.action.SEND -d ${uri} -t application/octet-stream --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -n ${PKG}/.MainActivity`);
+  await send(U.big); await sleep(300); await send(U["note.txt"]);
+  let msg = "";
+  for (let i = 0; i < 20 && !/Still receiving/.test(msg); i++) { msg = (await text("#snack.show")) || msg; await sleep(150); }
+  await pg().waitForSelector(L + ".list .row", { timeout: 90_000 });
+  const rows = await pg().locator(L + ".list .row").allInnerTexts();
+  expect(/Still receiving/.test(msg) && rows.length === 1 && rows[0].includes("video-80mb"), `message: ${msg}; rows: ${JSON.stringify(rows)}`);
+});
+async function pickHuge(tabName, zoneSel, name) {
+  await start(); await tab(tabName);
+  await click(zoneSel); await sleep(3000);
+  const how = await tapUi(new RegExp(name.replace(/\./g, "\\."))).catch(async () => { await tapUi(/^(Show roots|Downloads)$/); await tapUi(/Downloads/); return tapUi(new RegExp(name.replace(/\./g, "\\."))); });
+  await sleep(3000);
+  const top = await sh("dumpsys activity activities | grep -m1 topResumedActivity");
+  log(`  tapped ${how}; on top now: ${top}`);
+  if (!top.includes(PKG)) { await shot(`pick-${name}`); fs.writeFileSync(`${OUT}/pick-${name}.xml`, await ui()); await tapUi(/^(Select|SELECT|Open|OPEN)$/).catch(() => {}); await sleep(3000); }
+  await attach(); await sleep(1500);
+}
+await run("D4", [36], "Choose files: a file over 100 MB is marked too large and Continue is off", async () => {
+  await pickHuge("Encrypt", L + "label.zone:has-text('Choose files')", "huge-101mb.bin");
+  const row = await text(L + ".list .row"), off = await pg().locator(L + ".bottom .btn.fill").isDisabled().catch(() => null);
+  expect(/too large/.test(row || "") && off === true, `row: ${row}; Continue disabled: ${off}`);
+});
+await run("D5", [37], "Decrypt: an .age file over 100 MB is refused before decrypting", async () => {
+  U.hugeAge = U.hugeAge || await mediaFile("huge-101mb.age", "head -c 105906176 /dev/urandom", "application/octet-stream");
+  await pickHuge("Decrypt", L + "label.zone", "huge-101mb.age");
+  const body = await text(L + "main"), off = await pg().locator(L + ".bottom .btn.fill").isDisabled().catch(() => null);
+  expect(/too large/.test(body) && off !== false, `screen: ${body.slice(0, 200)}; Continue disabled: ${off}`);
 });
 
 fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 2));

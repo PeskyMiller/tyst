@@ -37,6 +37,12 @@ jobs:
         working-directory: e2e
         run: npm ci --ignore-scripts
 
+      - name: Build the age helper (the official Go age library; downloads are checked against sum.golang.org)
+        working-directory: e2e/agego
+        run: |
+          go mod tidy
+          go build -o agego .
+
       - name: Set up Java 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:

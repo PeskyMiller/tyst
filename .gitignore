@@ -17,6 +17,8 @@ captures/
 web/node_modules/
 e2e/node_modules/
 e2e-out/
+e2e/agego/agego
+e2e/agego/go.sum
 
 # Signing keys must NEVER be committed
 *.jks
