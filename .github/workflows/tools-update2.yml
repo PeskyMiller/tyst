@@ -1,0 +1,31 @@
+# Temporary: adds any missing build-tool checksums to gradle/verification-metadata.xml and prints the
+# additions. Runs only on the tools-update2 branch.
+name: Tools checksums
+on:
+  push:
+    branches: [tools-update2]
+permissions:
+  contents: read
+jobs:
+  checksums:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Add missing checksums, with the cached state and then with everything downloaded afresh
+        run: |
+          cp gradle/verification-metadata.xml /tmp/before.xml
+          ./gradlew --no-daemon --write-verification-metadata sha256 help assembleDebug assembleRelease
+          ./gradlew --no-daemon --refresh-dependencies --write-verification-metadata sha256 help assembleDebug assembleRelease
+          ./gradlew --no-daemon clean assembleDebug assembleRelease
+      - name: Print the changes and the new file
+        run: |
+          diff /tmp/before.xml gradle/verification-metadata.xml | sed 's/^/DIFF /' || true
+          f=gradle/verification-metadata.xml
+          echo "FILE $f $(sha256sum "$f" | cut -c1-64)"
+          base64 -w0 "$f" | fold -w 6000 | sed "s|^|B64 $f |"
+          echo
