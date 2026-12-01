@@ -328,6 +328,7 @@ await run("K11", [], "Classic keys: only post-quantum keys are made; a classic k
   expect(/Classic key: not safe/.test(cardWarn || "") && /Classic keys aren't safe/.test(encWarn || "") && /Hardware-key/.test(tagErr || ""), `card: ${cardWarn}; encrypt: ${encWarn}; hardware: ${tagErr}`);
 });
 await run("K3", [5], "Pasting random text as a key shows an error under the chips", async () => {
+  await start(); await newKey(); await toLockStep();
   await setClip("just some words");
   await click(L + ".chip:has-text('Paste a key')");
   const err = await text(L + ".err");
