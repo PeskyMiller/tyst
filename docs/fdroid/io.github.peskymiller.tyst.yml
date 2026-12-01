@@ -1,0 +1,28 @@
+Categories:
+  - Security
+License: GPL-3.0-or-later
+AuthorName: PeskyMiller
+SourceCode: https://github.com/PeskyMiller/tyst
+IssueTracker: https://github.com/PeskyMiller/tyst/issues
+Changelog: https://github.com/PeskyMiller/tyst/releases
+
+AutoName: Tyst
+
+RepoType: git
+Repo: https://github.com/PeskyMiller/tyst.git
+Binaries: https://github.com/PeskyMiller/tyst/releases/download/v%v/tyst-%v.apk
+
+Builds:
+  - versionName: 1.0.1
+    versionCode: 34
+    commit: 2494ba4e3191aeb8a82710f9c4e6c8c224350cfa
+    subdir: app
+    gradle:
+      - yes
+
+AllowedAPKSigningKeys: 323086d090a821e02e6a5343add6029ae646046d22f947cea16f5c0e60dfe6b5
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9.]+$
+CurrentVersion: 1.0.1
+CurrentVersionCode: 34
