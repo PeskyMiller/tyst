@@ -611,6 +611,9 @@ await run("D2", [16], "In the Files app, tapping a .age file opens it in Tyst", 
   await shot("D2-files");
   await pickFile("note.txt.age");
   await sleep(2500);
+  const words = [...(await ui()).matchAll(/ (?:text|content-desc)="([^"]+)"/g)].map(m => m[1]).filter(Boolean);
+  log(`  after tapping the file, on screen: ${JSON.stringify(words.slice(0, 40))}`);
+  if (await uiHas(/text="(Open with|Open)"/)) { await tapUi(/^(Open with|Open)$/); await sleep(1500); }
   if (await uiHas(/text="Tyst"/)) { await tapUi(/^Tyst$/); await sleep(800); if (await uiHas(/Just once/i)) await tapUi(/Just once/i); }
   await sleep(2500);
   const top = await sh("dumpsys activity activities | grep -m1 topResumedActivity");
