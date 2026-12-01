@@ -1,0 +1,1 @@
+Quiet, offline file encryption with age. No permissions, nothing stored.

@@ -1,0 +1,25 @@
+Tyst (Swedish for "quiet") encrypts and decrypts files and messages with the age format, using post-quantum keys. Everything happens on your phone: Tyst asks for no permissions at all, not even internet, and keeps nothing once you're done.
+
+<b>What it does</b>
+<ul>
+<li>Encrypt files or text with a passphrase, or to someone's public key.</li>
+<li>Decrypt .age files and pasted text, made by Tyst or by age on a computer.</li>
+<li>Make a post-quantum key, or add one you already have from your password manager.</li>
+<li>Share files to Tyst, or open .age files with it from the Files app.</li>
+</ul>
+
+Files work both ways with age on a computer: age -d opens Tyst's files, and Tyst opens age's. Post-quantum keys need age 1.3 or newer.
+
+<b>What Tyst promises</b>
+<ul>
+<li>No permissions, no network.</li>
+<li>Nothing is stored: files, keys and passphrases live only in memory.</li>
+<li>Everything is wiped when the phone locks, after a minute in the background, and when you close Tyst.</li>
+<li>Secret keys are kept off the clipboard.</li>
+<li>No screenshots, no Recents preview, no backups, and the keyboard isn't allowed to learn what you type.</li>
+<li>Post-quantum by default, following age 1.4.</li>
+</ul>
+
+Files up to 100 MB. Hardware-key recipients, SSH keys and age plugins aren't supported.
+
+Tyst is free software under the GPL-3.0-or-later. It is an independent project and is not affiliated with the age project.
