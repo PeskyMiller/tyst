@@ -1,0 +1,16 @@
+# Temporary: finds the newest build tools and records their checksums. Runs only on the tools-update branch.
+name: Tools update
+on:
+  push:
+    branches: [tools-update]
+permissions:
+  contents: read
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Newest versions
+        run: |
+          echo "GRADLE $(curl -s https://services.gradle.org/versions/current | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')"
+          curl -s https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/maven-metadata.xml | grep -oE '<version>[0-9]+\.[0-9]+\.[0-9]+</version>' | sed 's/<[^>]*>//g' | sort -V | tail -6 | sed 's/^/AGP /'
+          curl -s https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/maven-metadata.xml | grep -oE '<version>[0-9]+\.[0-9]+\.[0-9]+</version>' | sed 's/<[^>]*>//g' | sort -V | tail -3 | sed 's/^/KOTLIN /'
