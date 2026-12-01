@@ -2,14 +2,71 @@
 
 **Quiet, offline file encryption for Android.**
 
-Tyst (Swedish for *quiet*) encrypts and decrypts files with the
-[age](https://age-encryption.org) format, including post-quantum keys.
-Everything happens on your phone: the app has no internet permission at all.
+Tyst (Swedish for *quiet*) encrypts and decrypts files and messages with the
+[age](https://age-encryption.org) format, using post-quantum keys. Everything happens on your phone:
+Tyst asks for no permissions at all, not even internet, and keeps nothing once you're done.
 
-> **Work in progress.** There is no release yet.
+## What it does
 
-Tyst uses the age file format and the official age library for JavaScript.
-It is an independent project and is not affiliated with the age project.
+- **Encrypt** files or text with a passphrase, or to someone's public key.
+- **Decrypt** `.age` files and pasted text, made by Tyst or by `age` on a computer.
+- **Keys:** make a post-quantum key, or add one you already have from your password manager. Share the
+  public half; the secret half never leaves Tyst unless you copy it to back it up.
+- **Works with other apps:** share files to Tyst, or open `.age` files with it from the Files app.
+
+Files work both ways with `age` on a computer: `age -d` opens Tyst's files, and Tyst opens age's.
+Post-quantum keys need age 1.3 or newer.
+
+## What Tyst promises
+
+- **No permissions, no network.** The app can't reach the internet, and every build checks this.
+- **Nothing is stored.** Files, keys and passphrases live only in memory while the app is open.
+- **Wiped when you step away:** when the phone locks, after a minute in the background (five minutes
+  while Android's Save or Choose files screen is open), and when you close Tyst. A note tells you when
+  it happened.
+- **Secrets stay off the clipboard:** secret keys Tyst copies, or that you paste into it, are cleared
+  after a minute, at a wipe, or as soon as they've been used.
+- **No screenshots, no Recents preview, no backups,** and the keyboard isn't allowed to learn what you
+  type.
+- **Post-quantum by default.** New keys are post-quantum, following age 1.4. Classic keys still open
+  old files, with a warning.
+
+The details, and the limits Tyst can't get around, are in the [security review](docs/security-review-2026-11.md).
+
+## Install
+
+Download the APK from the [latest release](https://github.com/PeskyMiller/tyst/releases/latest) and
+open it on your phone. Android 8.0 or newer.
+
+### Check your download
+
+Each release lists the APK's SHA-256 checksum. On a computer:
+
+```
+shasum -a 256 tyst-<version>.apk      # macOS
+sha256sum tyst-<version>.apk          # Linux
+```
+
+Every release is signed with the same key. Its certificate's SHA-256 fingerprint is:
+
+```
+32:30:86:D0:90:A8:21:E0:2E:6A:53:43:AD:D6:02:9A:E6:46:04:6D:22:F9:47:CE:A1:6F:5C:0E:60:DF:E6:B5
+```
+
+With Android's build tools, `apksigner verify --print-certs tyst-<version>.apk` shows it. Android
+itself also refuses any update that isn't signed with this key.
+
+## Limits
+
+- Files up to 100 MB.
+- Hardware-key recipients (`age1tag…`) aren't supported yet: age 1.4 changed how files for them are
+  written, and the library Tyst uses doesn't write the new format yet.
+- SSH keys and age plugins aren't supported.
+
+## Privacy and security
+
+- [Privacy policy](PRIVACY.md): Tyst collects nothing.
+- [Security policy](SECURITY.md): how to report a vulnerability privately.
 
 ## How it's built
 
@@ -17,17 +74,24 @@ Tyst is a small native Android app around a local web page:
 
 | Path | What it is |
 |---|---|
-| `app/src/main/java/.../MainActivity.kt` | The Android app: shows the page, opens Android's file picker and "Save to" screen, copies text |
-| `app/src/main/AndroidManifest.xml` | App settings. Tyst requests **no permissions at all**, not even internet |
+| `app/src/main/java/.../MainActivity.kt` | The Android app: shows the page, wipes it, handles files, the clipboard and sharing |
+| `app/src/main/AndroidManifest.xml` | App settings. No permissions at all |
 | `app/src/main/assets/index.html` | The built user interface (generated, don't edit by hand) |
 | `web/src/` | Source of the user interface and the encryption helpers |
-| `web/build.mjs` | Builds `web/src` into `app/src/main/assets/index.html` |
+| `e2e/` | Device tests: Tyst on an Android emulator, checked against the official age library |
 
-Encryption is done by [age-encryption](https://www.npmjs.com/package/age-encryption),
-the official TypeScript implementation of age, bundled into the app.
+Encryption is done by [age-encryption](https://www.npmjs.com/package/age-encryption), the official
+TypeScript implementation of age, bundled into the app. Every build tool and library is pinned to an
+exact version and checksum.
 
-To rebuild the user interface: `cd web && npm ci && npm run build`.
-To build the app: `./gradlew assembleDebug` (needs JDK 17 and the Android SDK).
+- Rebuild the user interface: `cd web && npm ci && npm run build`
+- Build the app: `./gradlew assembleDebug` (needs JDK 17 and the Android SDK)
+- Tests: `cd web && npm test`; the device tests run on GitHub (Actions › Device tests)
+
+Releases are built, signed and published by GitHub Actions after the maintainer approves them; the
+signing key is used in that one step only.
+
+Tyst is an independent project and is not affiliated with the age project.
 
 ## License
 
