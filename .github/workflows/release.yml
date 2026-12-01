@@ -161,6 +161,13 @@ jobs:
     permissions:
       contents: write         # to create the release; no access to the key
     steps:
+      - name: Get the release notes (docs/releases/<version>.md, if there is one)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
+          path: src
+
       - name: Get the signed app
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -179,7 +186,8 @@ jobs:
           sha256sum "$APK" > "$APK.sha256"
           SUM=$(cut -d' ' -f1 "$APK.sha256")
           FP=$(echo "$KEY_FINGERPRINT" | tr a-f A-F | sed 's/../&:/g; s/:$//')
-          cat > notes.md <<EOF
+          if [ -f "src/docs/releases/$VERSION.md" ]; then cat "src/docs/releases/$VERSION.md" > notes.md; echo >> notes.md; else : > notes.md; fi
+          cat >> notes.md <<EOF
           ## Check your download
 
           - **SHA-256 of $APK:** \`$SUM\`
