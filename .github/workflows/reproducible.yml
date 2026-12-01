@@ -51,7 +51,12 @@ jobs:
 
       - name: Compare (everything except the signature must match)
         run: |
-          python3 -m pip install --quiet --require-hashes -r .github/requirements/apksigcopier.txt
+          # apksigcopier: F-Droid's own tool for this check, pinned by hash.
+          cat > "$RUNNER_TEMP/req.txt" <<'REQ'
+          apksigcopier==1.1.1 --hash=sha256:0834bb7d6f3607bb0994cf8cd2e26b8f0c9d481e13b75872e0fa9cec052e519b
+          click==8.5.1 --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
+          REQ
+          python3 -m pip install --quiet --require-hashes -r "$RUNNER_TEMP/req.txt"
           UNSIGNED=app/build/outputs/apk/release/app-release-unsigned.apk
           sha256sum "$UNSIGNED" "published/tyst-$VERSION.apk"
           if python3 -m apksigcopier compare "published/tyst-$VERSION.apk" --unsigned "$UNSIGNED"; then
