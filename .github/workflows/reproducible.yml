@@ -1,0 +1,64 @@
+# Checks that a release rebuilds byte for byte: builds the tagged version from scratch, then compares it
+# with the signed APK on the GitHub release (everything except the signature must be identical). This is
+# what F-Droid checks before it publishes the developer's own signed APK. Start it from the Actions tab.
+name: Reproducible build check
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to check, without the v (for example 1.0.0)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version looks like one
+        run: |
+          case "$VERSION" in ""|*[!0-9A-Za-z.-]*) echo "::error::Unexpected version: $VERSION"; exit 1;; esac
+
+      - name: Get the code at that release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v${{ inputs.version }}
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: Rebuild the release from scratch
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Get the published, signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh release download "v$VERSION" --repo "$REPO" --pattern "tyst-$VERSION.apk" --dir published
+
+      - name: Compare (everything except the signature must match)
+        run: |
+          python3 -m pip install --quiet --require-hashes -r .github/requirements/apksigcopier.txt
+          UNSIGNED=app/build/outputs/apk/release/app-release-unsigned.apk
+          sha256sum "$UNSIGNED" "published/tyst-$VERSION.apk"
+          if python3 -m apksigcopier compare "published/tyst-$VERSION.apk" --unsigned "$UNSIGNED"; then
+            echo "REPRODUCIBLE: the rebuild of $VERSION matches the signed release."
+          else
+            echo "::error::The rebuild of $VERSION differs from the signed release."
+            unzip -o -q "$UNSIGNED" -d rebuilt && unzip -o -q "published/tyst-$VERSION.apk" -d released
+            diff -rq rebuilt released | grep -v "META-INF" || true
+            exit 1
+          fi
