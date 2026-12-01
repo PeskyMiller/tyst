@@ -112,13 +112,14 @@ export async function ui() {
   return sh("cat /sdcard/ui.xml");
 }
 // Finds a node on screen by its text or content description and taps its middle.
-export async function tapUi(re, { tries = 10 } = {}) {
+export async function tapUi(re, { tries = 10, idRe = null } = {}) {
   for (let i = 0; i < tries; i++) {
     const xml = await ui();
     const nodes = [...xml.matchAll(/<node [^>]*>/g)].map(m => m[0]);
     const attr = (n, k) => (new RegExp(` ${k}="([^"]*)"`).exec(n) || [])[1] || "";
     // Visible text first; then descriptions, but never a file's small "Preview the file" button.
-    const hit = nodes.find(n => re.test(attr(n, "text"))) || nodes.find(n => re.test(attr(n, "content-desc")) && !/^Preview/.test(attr(n, "content-desc")));
+    const ok = n => !idRe || idRe.test(attr(n, "resource-id"));
+    const hit = nodes.find(n => re.test(attr(n, "text")) && ok(n)) || nodes.find(n => re.test(attr(n, "content-desc")) && !/^Preview/.test(attr(n, "content-desc")) && ok(n));
     for (const n of hit ? [hit] : []) {
       const t = attr(n, "text"), d = attr(n, "content-desc");
       {
@@ -141,7 +142,7 @@ export async function pickFile(name) {
   try { return await tapUi(re, { tries: 2 }); } catch {}
   await tapUi(/^Search/, { tries: 3 });
   await sh(`input text '${name.replace(/'/g, "")}'`); await sh("input keyevent KEYCODE_ENTER"); await sleep(2500);
-  return tapUi(re);
+  return tapUi(re, { idRe: /item_title|title/ });   // the result, not the search box or a past search
 }
 
 // ---------- files the way other apps hand them over ----------
