@@ -409,7 +409,7 @@ await run("K9", [49], "The key's ⋮ menu has no copy actions", async () => {
 });
 
 // ---------- encrypt and decrypt details ----------
-await run("K10", [], "A secret key pasted into Tyst is taken off the clipboard after a minute", async () => {
+await run("K10", [], "A secret key pasted into Tyst is taken off the clipboard as soon as it's added", async () => {
   await start(); await newKey();
   await openCard(0);
   await click(`${card(0)} >> .btn:has-text('Copy to password manager')`);
@@ -421,11 +421,9 @@ await run("K10", [], "A secret key pasted into Tyst is taken off the clipboard a
   await click(L + ".btn:has-text('I already have a key')");
   await click(".sheet .chip:has-text('Paste')");
   await click(".sheet .btn.fill:has-text('Add key')");
-  await pg().waitForSelector(L + ".card", { timeout: 30_000 });
-  const right = await clip();
-  await sleep(66_000);
+  await pg().waitForSelector(L + ".card", { timeout: 30_000 }); await sleep(500);
   const after = await clip();
-  expect(right.startsWith("AGE-SECRET-KEY-") && after === "", `just after: ${right.slice(0, 16)}…; after a minute: ${after ? after.slice(0, 16) + "…" : "empty"}`);
+  expect(after === "", `clipboard after Add key: ${after ? after.slice(0, 16) + "…" : "empty"}`);
 });
 await run("D1", [7, 8], "Wrong passphrase: message, empty field with the cursor in it; × clears the field", async () => {
   await start();

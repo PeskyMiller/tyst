@@ -112,6 +112,8 @@ async function copyText(text, sensitive = false) {
 }
 // Takes text off the clipboard if it's still exactly what Tyst put there.
 function forgetCopied(...texts) { try { if (N && N.forgetCopied) for (const t of texts) N.forgetCopied(t); } catch {} }
+// A secret key pasted from another app has been used: the app takes it off the clipboard right away.
+function forgetPastedSecret() { try { if (N && N.forgetPastedSecret) N.forgetPastedSecret(); } catch {} }
 async function pasteText() {
   if (N && N.paste) { try { return N.paste() || ""; } catch { return ""; } }
   try { return await navigator.clipboard.readText(); } catch { return ""; }
@@ -602,6 +604,7 @@ async function runDecrypt(opts, quiet) {
   const img = c.imageType(out); const text = img || !c.isPlainTextName(name) ? null : c.asText(out);
   const item = { name, bytes: out, text, image: img ? URL.createObjectURL(new Blob([out], { type: img })) : null, saved: false, time: timeNow(), fresh: true };
   S.hist.dec.unshift(item);
+  if (opts.identities) forgetPastedSecret();   // a key pasted to open this file isn't needed on the clipboard now
   S.notice = null;
   D.result = item; D.reveal = false; D.file = null; D.info = null; D.text = ""; D.pass = ""; D.ids = ""; D.show = false; D.err = "";
   S.work = null; D.screen = "done"; render(); return true;
@@ -759,6 +762,7 @@ function sheet() {
         if (r.error) { err.textContent = r.error; return; }
         if (S.keys.some(k => k.id === r.id)) { err.textContent = "That key is already in Tyst."; return; }
         S.removed = S.removed.filter(x => x.pub !== r.pub);
+        forgetPastedSecret();
         placeKey(r, name.value.trim(), { added: true, backedUp: true });
       } }, "Add key"),
       h("button", { class: "btn", type: "button", style: "border:0", onclick: close }, "Cancel")];

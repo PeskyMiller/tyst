@@ -408,6 +408,21 @@ class MainActivity : Activity() {
             }
         }
 
+        /**
+         * A pasted secret key has been used (a key added, a file decrypted): take it off the clipboard
+         * now, while Tyst is in front and Android lets it, if the clipboard still holds that entry.
+         */
+        @JavascriptInterface
+        fun forgetPastedSecret() {
+            runOnUiThread {
+                if (pastedSecretStamp <= 0) return@runOnUiThread
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val description = try { clipboard.primaryClipDescription } catch (e: SecurityException) { null } ?: return@runOnUiThread
+                if (description.timestamp == pastedSecretStamp) emptyClipboard(clipboard)
+                pastedSecretStamp = -1L
+            }
+        }
+
         @JavascriptInterface
         fun paste(): String {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
