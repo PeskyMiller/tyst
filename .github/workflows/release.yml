@@ -138,10 +138,14 @@ jobs:
           set -eu
           BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
           CERTS=$("$BT/apksigner" verify --verbose --print-certs "tyst-$VERSION.apk")
-          echo "$CERTS" | grep -E "Verified using|Signer #|digest"
-          GOT=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$CERTS")
+          echo "$CERTS" | grep -E "Verified using|certificate SHA-256 digest"
+          # Every certificate the app is signed with ("Signer #1 …" or "V3.0 Signer: …", depending on the
+          # tool's version): there must be exactly one, and it must be the published key.
+          GOT=$(sed -n 's/.*[Ss]igner.*certificate SHA-256 digest: *\([0-9a-f]\{64\}\).*/\1/p' <<< "$CERTS" | sort -u)
+          [ -n "$GOT" ] || { echo "::error::No signing certificate found."; exit 1; }
+          [ "$(wc -l <<< "$GOT")" -eq 1 ] || { echo "::error::More than one signing certificate: $GOT"; exit 1; }
           [ "$GOT" = "$KEY_FINGERPRINT" ] || { echo "::error::Signed with $GOT, expected $KEY_FINGERPRINT."; exit 1; }
-          [ "$(grep -c '^Signer #[0-9]* certificate SHA-256' <<< "$CERTS")" -eq 1 ] || { echo "::error::More than one signer."; exit 1; }
+          echo "Signed with the published key: $GOT"
 
       - name: Hand the signed app to the publishing job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
