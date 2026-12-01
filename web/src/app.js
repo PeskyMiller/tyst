@@ -983,8 +983,10 @@ function hasAnything() {
 }
 // [secretCopied]: Tyst also cleared a secret it had copied to the clipboard.
 window.tystWipe = (reason, at, secretCopied) => {
-  const had = hasAnything() || secretCopied === true, before = S.notice;
+  const had = hasAnything() || secretCopied === true || !!(S.sheet && S.sheet.discard), before = S.notice;
   wipes++;
+  // Shared files waiting on an "Add?" or "Replace?" question: zero their bytes too.
+  if (S.sheet && typeof S.sheet.discard === "function") { try { S.sheet.discard(); } catch {} }
   if (receiving) { receiving.abort(); receiving = null; }
   if (S.work) { S.work.cancel = true; busyStop(); }
   Crypto.reset();
@@ -997,7 +999,9 @@ window.tystWipe = (reason, at, secretCopied) => {
   keySeq = 0;
   // Only say so when something went: a note after every unlock would soon be ignored. An earlier
   // note that's still showing stays.
-  S.notice = had ? `Tyst wiped everything at ${timeOf(at)}, ` + (WIPED[reason] || "as it closed.") : before;
+  // "slept": the phone locked while Tyst was away, at a time Tyst can't know, so no time is given.
+  S.notice = !had ? before : reason === "slept" ? "Tyst wiped everything because the phone locked while Tyst was in the background."
+    : `Tyst wiped everything at ${timeOf(at)}, ` + (WIPED[reason] || "as it closed.");
   for (const el of document.querySelectorAll("input,textarea")) el.value = "";
   render({ instant: true });
 };

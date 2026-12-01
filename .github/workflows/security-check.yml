@@ -47,6 +47,10 @@ jobs:
           have_agp=$(sed -n 's|.*com.android.application") version "\([0-9.]*\)".*|\1|p' build.gradle.kts)
           new_gradle=$(curl -sf https://services.gradle.org/versions/current | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')
           new_agp=$(curl -sf https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/maven-metadata.xml | grep -oE '<version>[0-9]+\.[0-9]+\.[0-9]+</version>' | sed 's/<[^>]*>//g' | sort -V | tail -1)
+          # Only version numbers get further, so nothing fetched can be read as a command to GitHub.
+          for v in "$new_gradle" "$new_agp"; do
+            case "$v" in ""|*[!0-9.]*) echo "::error::Couldn't read the newest versions."; exit 1;; esac
+          done
           echo "Gradle: using $have_gradle, newest $new_gradle"
           echo "Android build plugin: using $have_agp, newest $new_agp"
           [ "$have_gradle" = "$new_gradle" ] || echo "::warning::Gradle $new_gradle is out (Tyst uses $have_gradle)."

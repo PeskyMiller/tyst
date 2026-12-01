@@ -53,9 +53,26 @@ jobs:
       - name: Build the app (a debug build for testing, and an unsigned release build to check it shrinks correctly)
         run: ./gradlew --no-daemon assembleDebug assembleRelease
 
-      - name: Check the app requests no permissions at all
+      - name: Check the app requests no permissions at all, and the release build can't be debugged
         run: |
           AAPT2="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2"
+          # A debuggable app lets a connected computer read its screen's content (that's how the device
+          # tests drive the debug build), so the release build must never be debuggable.
+          shopt -s nullglob
+          RELEASE=(app/build/outputs/apk/release/*.apk)
+          [ ${#RELEASE[@]} -gt 0 ] || { echo "::error::No release build to check."; exit 1; }
+          for APK in "${RELEASE[@]}"; do
+            BADGING=$("$AAPT2" dump badging "$APK") || { echo "::error::Couldn't read $APK."; exit 1; }
+            if grep -q "application-debuggable" <<< "$BADGING"; then
+              echo "::error::$APK is debuggable. Release builds must not be."
+              exit 1
+            fi
+          done
+          # Debugging can also be switched on in code, whatever the build says.
+          if grep -rn "setWebContentsDebuggingEnabled" app/src; then
+            echo "::error::The app's code turns on WebView debugging."
+            exit 1
+          fi
           for APK in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
             echo "== $APK"
             "$AAPT2" dump permissions "$APK"

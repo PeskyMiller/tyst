@@ -89,13 +89,28 @@ class MainActivity : Activity() {
     private val wipeLater = Runnable { wipe(if (inPicker) "picker" else "away") }
     private fun awayLimit() = if (inPicker) WIPE_IN_PICKER_MS else WIPE_AFTER_MS
     private var stoppedAt = 0L          // SystemClock.elapsedRealtime() when Tyst left the screen, 0 while in front
+    private var stoppedUptime = 0L      // SystemClock.uptimeMillis() then: it stops while the phone sleeps
     private var screenWentOff = false   // the screen turned off since Tyst left
     private var lockedAt = 0L           // elapsedRealtime when the screen first turned off, 0 if it hasn't
+    // Coming back, the page is shown a moment late: Android holds back messages to a frozen app, and a
+    // held-back "screen turned off" must get the chance to wipe before anything is shown.
+    private var showPending = false
+    private val showPage = Runnable { showPending = false; web.visibility = View.VISIBLE }
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (lockedAt == 0L) lockedAt = SystemClock.elapsedRealtime()
-            if (stoppedAt != 0L) screenWentOff = true
-            wipe("locked", lockedAt)
+            val returning = showPending
+            handler.removeCallbacks(showPage)
+            showPending = false
+            if (returning) {
+                // Held back while Tyst was frozen: the phone locked some time while Tyst was away.
+                wipe("slept") { web.visibility = View.VISIBLE }
+                return
+            }
+            if (stoppedAt != 0L) {
+                screenWentOff = true
+                if (lockedAt == 0L) lockedAt = SystemClock.elapsedRealtime()
+            }
+            wipe("locked", if (lockedAt != 0L) lockedAt else SystemClock.elapsedRealtime())
         }
     }
     private var restartReason: String? = null   // why Android started Tyst again: "background" or "crashed"
@@ -112,6 +127,11 @@ class MainActivity : Activity() {
     // The last secret Tyst copied (as a hash), so it can take it off the clipboard again, and only that.
     private var secretClipHash: ByteArray? = null
     private var secretClipAt = 0L
+    // A secret key pasted into Tyst from another app (say, a password manager): the clipboard entry's
+    // own timestamp, so Tyst can later clear that entry, and only that one, without reading it again.
+    private var pastedSecretStamp = -1L
+    // Tyst was ended by Android while one of its own secret copies may still be on the clipboard.
+    private var ownSecretLeft = false
     private val clearClipLater = Runnable { clearSecretClip(onlyIfExpired = false) }
 
     private class PendingSave(val id: String, val bytes: ByteArray)
@@ -121,6 +141,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         restartReason = savedInstanceState?.getString(STATE_REASON)
+        ownSecretLeft = savedInstanceState?.getBoolean(STATE_SECRET_CLIP) ?: false
+        pastedSecretStamp = savedInstanceState?.getLong(STATE_PASTED_STAMP, -1L) ?: -1L
         File(cacheDir, "shared").deleteRecursively()   // versions before 0.8 wrote shared files here
 
         // Keep secrets out of screenshots, screen recordings and the recent-apps overview.
@@ -256,6 +278,11 @@ class MainActivity : Activity() {
         val awayReason = if (inPicker) "picker" else "away"
         val wasLocked = screenWentOff
         val locked = lockedAt
+        // The uptime clock stops while the phone sleeps, which it only does with the screen off. A gap
+        // between the two clocks means the screen was off while Tyst was away, even if Android held
+        // back the message saying so.
+        val slept = stoppedAt != 0L && (now - stoppedAt) - (SystemClock.uptimeMillis() - stoppedUptime) > SLEPT_MS
+        val wasAway = stoppedAt != 0L
         stoppedAt = 0L
         screenWentOff = false
         lockedAt = 0L
@@ -267,6 +294,8 @@ class MainActivity : Activity() {
             wasLocked && locked != 0L && (awayRanOut == 0L || awayRanOut > now || locked <= awayRanOut) -> wipe("locked", locked) { show.run() }
             awayRanOut != 0L && awayRanOut <= now -> wipe(awayReason, awayRanOut) { show.run() }
             wasLocked -> wipe("locked") { show.run() }
+            slept -> wipe("slept") { show.run() }
+            wasAway -> { showPending = true; handler.postDelayed(showPage, SHOW_DELAY_MS) }
             else -> show.run()
         }
     }
@@ -275,6 +304,9 @@ class MainActivity : Activity() {
         super.onStop()
         if (isChangingConfigurations) return
         stoppedAt = SystemClock.elapsedRealtime()
+        stoppedUptime = SystemClock.uptimeMillis()
+        handler.removeCallbacks(showPage)
+        showPending = false
         web.visibility = View.INVISIBLE   // nothing to glimpse if Tyst comes back before it has wiped
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (!power.isInteractive) {
@@ -298,6 +330,10 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_REASON, if (crashed) "crashed" else "background")
+        // If Android ends Tyst before a secret is cleared from the clipboard, the next Tyst clears it.
+        // Only whether there was one, and the pasted entry's timestamp: never the secret itself.
+        outState.putBoolean(STATE_SECRET_CLIP, secretClipHash != null || ownSecretLeft)
+        outState.putLong(STATE_PASTED_STAMP, pastedSecretStamp)
     }
 
     /**
@@ -315,7 +351,7 @@ class MainActivity : Activity() {
         pendingSave = null
         filePickerCallback?.onReceiveValue(null)
         filePickerCallback = null
-        val secretCopied = secretClipHash != null
+        val secretCopied = secretClipHash != null || pastedSecretStamp > 0
         clearSecretClip(onlyIfExpired = false)
         // [at] is on the phone's uptime clock; the page needs the time of day it happened.
         val wallAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - at)
@@ -377,7 +413,19 @@ class MainActivity : Activity() {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = clipboard.primaryClip ?: return ""
             if (clip.itemCount == 0) return ""
-            return clip.getItemAt(0).coerceToText(this@MainActivity)?.toString() ?: ""
+            val text = clip.getItemAt(0).coerceToText(this@MainActivity)?.toString() ?: ""
+            // A secret key shouldn't sit on the clipboard: clear it like Tyst's own secret copies,
+            // after a minute or when Tyst wipes, if that same entry is still there.
+            val stamp = clip.description.timestamp   // 0 if Android didn't record one: then nothing to match
+            if (stamp > 0 && text.contains("AGE-SECRET-KEY-", ignoreCase = true)) {
+                runOnUiThread {
+                    pastedSecretStamp = stamp
+                    secretClipAt = SystemClock.elapsedRealtime()
+                    handler.removeCallbacks(clearClipLater)
+                    handler.postDelayed(clearClipLater, CLEAR_CLIP_AFTER_MS)
+                }
+            }
+            return text
         }
 
         @JavascriptInterface
@@ -447,17 +495,26 @@ class MainActivity : Activity() {
     // ---- Clipboard ----
 
     private fun clearSecretClip(onlyIfExpired: Boolean) {
-        val hash = secretClipHash ?: return
+        val hash = secretClipHash
+        if (hash == null && pastedSecretStamp <= 0 && !ownSecretLeft) return
         if (onlyIfExpired && SystemClock.elapsedRealtime() - secretClipAt < CLEAR_CLIP_AFTER_MS) return
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         // Null while Tyst is in the background (Android 10+): try again when it's back.
         val description = try { clipboard.primaryClipDescription } catch (e: SecurityException) { null } ?: return
-        if (description.label == SECRET_LABEL) {
+        if (pastedSecretStamp > 0 && description.timestamp == pastedSecretStamp) {
+            // The very entry a secret key was pasted from, still there: cleared without reading it.
+            emptyClipboard(clipboard)
+        } else if (ownSecretLeft && description.label == SECRET_LABEL) {
+            // From before Android ended Tyst: any "Tyst secret" entry is one of its own copies.
+            emptyClipboard(clipboard)
+        } else if (hash != null && description.label == SECRET_LABEL) {
             val clip = try { clipboard.primaryClip } catch (e: SecurityException) { null } ?: return
             val text = if (clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
             if (text != null && sha256(text).contentEquals(hash)) emptyClipboard(clipboard)
         }
         secretClipHash = null   // cleared, or the user has copied something else since
+        pastedSecretStamp = -1L
+        ownSecretLeft = false
         handler.removeCallbacks(clearClipLater)
     }
 
@@ -753,8 +810,12 @@ class MainActivity : Activity() {
         private const val MAX_OUT_BASE64 = 140 * 1024 * 1024          // about 100 MB of file, as base64 from the page
         private const val WIPE_AFTER_MS = 60_000L
         private const val WIPE_IN_PICKER_MS = 5 * 60_000L
+        private const val SLEPT_MS = 3_000L          // more than this of sleep while away counts as a lock
+        private const val SHOW_DELAY_MS = 350L       // time for a held-back screen-off message to arrive
         private const val CLEAR_CLIP_AFTER_MS = 60_000L
         private const val STATE_REASON = "tyst.restart"
+        private const val STATE_SECRET_CLIP = "tyst.secretClip"
+        private const val STATE_PASTED_STAMP = "tyst.pastedStamp"
         private const val CLIP_LABEL = "Tyst"
         private const val SECRET_LABEL = "Tyst secret"
 

@@ -409,6 +409,24 @@ await run("K9", [49], "The key's ⋮ menu has no copy actions", async () => {
 });
 
 // ---------- encrypt and decrypt details ----------
+await run("K10", [], "A secret key pasted into Tyst is taken off the clipboard after a minute", async () => {
+  await start(); await newKey();
+  await openCard(0);
+  await click(`${card(0)} >> .btn:has-text('Copy to password manager')`);
+  const secret = await clip();
+  await setClip(secret);   // as if copied from a password manager: an ordinary clipboard entry
+  await removeKey(0);
+  await setClip(secret);
+  await tab("Keys");
+  await click(L + ".btn:has-text('I already have a key')");
+  await click(".sheet .chip:has-text('Paste')");
+  await click(".sheet .btn.fill:has-text('Add key')");
+  await pg().waitForSelector(L + ".card", { timeout: 30_000 });
+  const right = await clip();
+  await sleep(66_000);
+  const after = await clip();
+  expect(right.startsWith("AGE-SECRET-KEY-") && after === "", `just after: ${right.slice(0, 16)}…; after a minute: ${after ? after.slice(0, 16) + "…" : "empty"}`);
+});
 await run("D1", [7, 8], "Wrong passphrase: message, empty field with the cursor in it; × clears the field", async () => {
   await start();
   await openWith(U["note.txt.age"], "application/octet-stream"); await attach(); await sleep(1000);
@@ -470,6 +488,17 @@ await run("G2", [26], "No $ sign on any main button", async () => {
   return `${seen.length} buttons`;
 });
 
+await run("W10", [], "Locking while Tyst is frozen in the background still wipes before anything shows", async () => {
+  log("  freezer: " + await sh("settings get global cached_apps_freezer"));
+  await start(); await textResult();
+  await home(); await sleep(20_000);            // long enough for Android to freeze Tyst
+  await lock(); await sleep(10_000); await unlock();
+  await openFromIcon(); await sleep(1500);      // back within the minute
+  const n = await note();
+  expect(!(await hasResult()), "the result is still there");
+  expect(n && /phone locked/.test(n), `note: ${n}`);
+  return n;
+});
 await run("W9", [11], "Home and back through Recents keeps the result", async () => {
   await start(); await textResult();
   await home(); await sleep(3000);
