@@ -35,7 +35,13 @@ that must match its source exactly.
   and overwrites the bytes it can.
 - Android hides the clipboard from apps in the background, so a secret copied just before leaving Tyst stays
   on the clipboard until Tyst is opened again (Android 13+ also clears it by itself after an hour).
-- Debug builds can be inspected over USB. Only signed release builds are meant for everyday use.
+- Debug builds can be inspected over USB. Only signed release builds are meant for everyday use; every
+  build checks that the release build isn't debuggable and that no code turns WebView debugging on.
+- While Android's Save or Choose files screen that Tyst opened is showing, Tyst waits 5 minutes instead
+  of 1 before wiping. Tyst can't see whether that screen is still in front, so leaving it for another app
+  also gets 5 minutes. Locking the phone still wipes at once.
+- If Tyst is swiped away in Recents while a secret is on the clipboard, nothing is left running to clear it.
+  If Android ends Tyst instead, the next start clears it.
 
 ## Follow-up review (0.8.5)
 
@@ -87,3 +93,29 @@ nothing beyond the one path.
 | 4 | Low | A wipe didn't stop a transfer already under way. | A wipe stops it on both sides. |
 | 5 | Low | An unusual error from the sharing app could crash Tyst. | Reported as a failed transfer instead. |
 | 6 | Low | Unused addresses could stay in memory until the next wipe; stale comments. | Cleared; comments and this document corrected. |
+
+## Pre-v1.0 review (0.8.19)
+
+Everything since 0.8.8: adding a key you already have, the key and wipe-note changes, the 5-minute
+window in Save and Choose files, the wrapping passphrase field, the device tests, the Gradle 9 and
+Android build plugin 9 update, and the CI checks. A separate reviewer who hadn't seen the work checked
+the same ground. Fixed in 0.8.19:
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| 1 | Medium | On Android 14+, Android freezes Tyst soon after it leaves the screen and holds back the "screen turned off" message. Locking the phone then coming back within the minute (or the 5-minute Save window) could show the old page before that message arrived to wipe it. | On return, Tyst checks whether the phone slept while it was away (the uptime clock stops during sleep) and wipes if so. Otherwise it waits a moment before showing the page, so a held-back message wipes first. The note then says the phone locked, without a time Tyst can't know. Device test W10. |
+| 2 | Medium-low | A secret key pasted into Tyst (say, from a password manager) stayed on the clipboard. | Cleared after a minute or at a wipe, like Tyst's own secret copies. The clipboard entry is recognised by its timestamp, so Tyst never reads it again. Device test K10. |
+| 3 | Low | If Android ended Tyst before a secret was cleared from the clipboard, it stayed there. | Tyst notes (without the secret) that one was there, and clears it on its next start. |
+| 4 | Low | Nothing stopped a release build from being debuggable, which would let a connected computer read Tyst's page. | Every build fails if the release build is debuggable or the code turns WebView debugging on; the check can't pass without checking. |
+| 5 | Low | The weekly build-tools check printed text fetched from the internet into the build log. | Only version numbers are accepted, each checked separately. |
+| 6 | Low | The device tests' Go helper resolved its dependencies at run time. | Downloads are checked against Go's public checksum database; the checksum file is being pinned. |
+| 7 | Info | A wipe dropped shared files waiting on an Add or Replace question without zeroing their bytes. | They're zeroed. |
+| 8 | Info | A lock note could reuse an old time. | Fixed. |
+| 9 | Info | Two build-tool checksums were missing (Gradle fetches a package's .pom or .module depending on its cache). | Both recorded. |
+
+Checked and found sound: the values passed to the page at a wipe; clipboard threading and timers; the
+passphrase field (no keyboard learning, Enter blocked, a password field when hidden); adding a key you
+have (wipe checks after each wait, duplicates refused, name shown as text); key checks in core.js; the
+workflows (read-only permissions, actions pinned to exact commits, no inline inputs in scripts, npm
+install scripts off, no secrets); the pinned Gradle download and wrapper check; no debuggable flag or
+debugging code in the release build.
