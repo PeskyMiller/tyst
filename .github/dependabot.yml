@@ -1,6 +1,7 @@
 # Dependabot proposes updates as pull requests, once a week.
 # The Android build tools are left out on purpose: they're locked to exact checksums
-# (gradle/verification-metadata.xml) and updated by hand once a year with the Android version.
+# (gradle/verification-metadata.xml) and updated by hand. The weekly security check warns when
+# newer ones are out.
 version: 2
 updates:
   # The user interface's building blocks: age-encryption, the fonts, and esbuild.

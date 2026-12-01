@@ -31,3 +31,23 @@ jobs:
       - name: Run the encryption tests
         working-directory: web
         run: npm test
+
+  # The Android build tools are pinned to exact checksums (gradle/verification-metadata.xml), so
+  # Dependabot can't update them. This says when newer ones are out; updating stays a deliberate job.
+  build-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Look for newer Gradle and Android build plugin versions
+        run: |
+          set -e
+          have_gradle=$(sed -n 's|.*gradle-\([0-9.]*\)-bin.zip|\1|p' gradle/wrapper/gradle-wrapper.properties)
+          have_agp=$(sed -n 's|.*com.android.application") version "\([0-9.]*\)".*|\1|p' build.gradle.kts)
+          new_gradle=$(curl -sf https://services.gradle.org/versions/current | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')
+          new_agp=$(curl -sf https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/maven-metadata.xml | grep -oE '<version>[0-9]+\.[0-9]+\.[0-9]+</version>' | sed 's/<[^>]*>//g' | sort -V | tail -1)
+          echo "Gradle: using $have_gradle, newest $new_gradle"
+          echo "Android build plugin: using $have_agp, newest $new_agp"
+          [ "$have_gradle" = "$new_gradle" ] || echo "::warning::Gradle $new_gradle is out (Tyst uses $have_gradle)."
+          [ "$have_agp" = "$new_agp" ] || echo "::warning::Android build plugin $new_agp is out (Tyst uses $have_agp)."

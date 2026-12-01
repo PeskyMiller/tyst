@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -11,8 +10,8 @@ android {
         applicationId = "io.github.peskymiller.tyst"
         minSdk = 26          // Android 8.0 and newer
         targetSdk = 36
-        versionCode = 27      // must go up by one for every release
-        versionName = "0.8.17"
+        versionCode = 28      // must go up by one for every release
+        versionName = "0.8.18"
     }
 
     buildTypes {
@@ -38,10 +37,6 @@ android {
         includeInApk = false
         includeInBundle = false
     }
-}
-
-kotlin {
-    jvmToolchain(17)
 }
 
 // Tyst has no library dependencies on purpose: only Android itself and the Kotlin standard library.
