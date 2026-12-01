@@ -1,4 +1,5 @@
-# Publishes a signed release of Tyst when a version tag (like v1.0.0) is pushed.
+# Publishes a signed release of Tyst: start it from the Actions tab (Release › Run workflow) on main.
+# It releases the version in app/build.gradle.kts and creates its tag (like v1.0.0) when it publishes.
 #
 # Three separate jobs, so the signing key is exposed as little as possible:
 #   1. build:   builds and checks the unsigned app. No access to the key.
@@ -9,8 +10,7 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions: {}             # each job asks for only what it needs
 
@@ -35,14 +35,20 @@ jobs:
         with:
           persist-credentials: false   # the build doesn't need GitHub's token afterwards
 
-      - name: Check the tag matches the app's version
+      - name: Read the version, and check it hasn't been released yet
         id: version
         env:
-          TAG: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
+          [ "$REF" = "refs/heads/main" ] || { echo "::error::Releases are made from main only."; exit 1; }
           version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
-          echo "Tag $TAG, app version $version"
-          [ "$TAG" = "v$version" ] || { echo "::error::The tag $TAG doesn't match versionName $version."; exit 1; }
+          case "$version" in ""|*[!0-9A-Za-z.-]*) echo "::error::Unexpected versionName: $version"; exit 1;; esac
+          if gh api "repos/$REPO/git/ref/tags/v$version" >/dev/null 2>&1; then
+            echo "::error::v$version already exists. Raise versionName (and versionCode) first."; exit 1
+          fi
+          echo "Releasing $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js
@@ -159,11 +165,12 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.build.outputs.version }}
           REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
           set -eu
+          TAG="v$VERSION"
           APK="tyst-$VERSION.apk"
           sha256sum "$APK" > "$APK.sha256"
           SUM=$(cut -d' ' -f1 "$APK.sha256")
@@ -179,4 +186,5 @@ jobs:
           EOF
           PRE=""
           case "$TAG" in *-*) PRE="--prerelease";; esac
-          gh release create "$TAG" "$APK" "$APK.sha256" --repo "$REPO" --title "Tyst $VERSION" --notes-file notes.md --verify-tag $PRE
+          # Creates the tag on exactly the commit that was built and signed.
+          gh release create "$TAG" "$APK" "$APK.sha256" --repo "$REPO" --target "$SHA" --title "Tyst $VERSION" --notes-file notes.md $PRE
