@@ -43,6 +43,22 @@ jobs:
       - name: Rebuild the release from scratch
         run: ./gradlew --no-daemon assembleRelease
 
+      - name: Test how signing affects the comparison (with a throwaway key)
+        run: |
+          export PATH="$HOME/.local/bin:$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1):$PATH"
+          cat > "$RUNNER_TEMP/req.txt" <<'REQ'
+          apksigcopier==1.1.1 --hash=sha256:0834bb7d6f3607bb0994cf8cd2e26b8f0c9d481e13b75872e0fa9cec052e519b
+          click==8.5.1 --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
+          REQ
+          python3 -m pip install --quiet --require-hashes -r "$RUNNER_TEMP/req.txt"
+          U=app/build/outputs/apk/release/app-release-unsigned.apk
+          keytool -genkeypair -keystore "$RUNNER_TEMP/t.p12" -storetype PKCS12 -alias t -keyalg EC -groupname secp256r1 -validity 2 -dname CN=t -storepass testtest -keypass testtest >/dev/null 2>&1
+          for MODE in default preserved; do
+            EXTRA=""; [ "$MODE" = preserved ] && EXTRA="--alignment-preserved"
+            apksigner sign --ks "$RUNNER_TEMP/t.p12" --ks-type PKCS12 --ks-key-alias t --ks-pass pass:testtest $EXTRA --out "t-$MODE.apk" "$U"
+            if apksigcopier compare "t-$MODE.apk" --unsigned "$U" >/dev/null 2>&1; then echo "METHOD $MODE: comparison passes"; else echo "METHOD $MODE: comparison FAILS"; fi
+          done
+
       - name: Get the published, signed APK
         env:
           GH_TOKEN: ${{ github.token }}
