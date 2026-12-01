@@ -11,6 +11,8 @@ import {
 const only = process.env.E2E_ONLY ? new RegExp(process.env.E2E_ONLY) : null;
 const run = (id, rows, title, fn) => (!only || only.test(id)) ? check(id, rows, title, fn) : null;
 const PASS = "correct horse battery staple 42";
+const AGEGO = process.env.AGEGO || new URL("./agego/agego", import.meta.url).pathname;
+const agego = (...a) => execFileSync(AGEGO, a, { encoding: "utf8" });
 
 const device = await connect();
 log("device:", await sh("getprop ro.product.model"), "Android", await sh("getprop ro.build.version.release"), "| Tyst", await sh(`dumpsys package ${PKG} | grep versionName`));
@@ -268,12 +270,19 @@ await run("K1", [18], "Removing a key clears its public key from the clipboard",
 // ---------- more keys, with the real clipboard ----------
 const clip = () => pg().evaluate(() => window.TystNative.paste());
 const setClip = t => pg().evaluate(t => window.TystNative.copy(t, false), t);
+// Tyst only makes post-quantum keys; a classic key is made by age and added as "a key you have".
 async function newKey({ classic = false } = {}) {
   await tab("Keys");
   const before = await pg().locator(L + ".card").count();
-  await click(L + ".bottom .btn.fill");
-  if (classic) await click(".sheet label.opt:has-text('Most compatible')");
-  await click(".sheet .btn.fill");
+  if (classic) {
+    await setClip(agego("keygen-classic").split("\n")[0]);
+    await click(L + ".btn:has-text('I already have a key')");
+    await click(".sheet .chip:has-text('Paste')");
+    await click(".sheet .btn.fill:has-text('Add key')");
+  } else {
+    await click(L + ".bottom .btn.fill");
+    await click(".sheet .btn.fill");
+  }
   await pg().waitForFunction(n => document.querySelectorAll(".screen:not(.leave) .card").length > n, before, { timeout: 30_000 });
   await sleep(900);
 }
@@ -293,13 +302,30 @@ const keyRows = () => pg().locator(L + ".list .row").count();
 
 await run("K2", [4], "Key chips: tap to choose (solid, listed), tap again to un-choose", async () => {
   await start();
-  await newKey(); await newKey({ classic: true });
+  await newKey(); await newKey();
   await toLockStep();
   await click(L + ".chips .chip:not(:has-text('Paste')) >> nth=0");
   const on = await pg().locator(L + ".chip.on").count(), rows = await keyRows();
   await click(L + ".chip.on");
   const on2 = await pg().locator(L + ".chip.on").count(), rows2 = await keyRows();
   expect(on === 1 && rows === 1 && on2 === 0 && rows2 === 0, `chosen: ${on}/${rows}, after: ${on2}/${rows2}`);
+});
+await run("K11", [], "Classic keys: only post-quantum keys are made; a classic key you add, or encrypt to, comes with a warning", async () => {
+  await start(); await tab("Keys");
+  await click(L + ".bottom .btn.fill");
+  const sheet = await text(".sheet");
+  await click(".sheet .btn:has-text('Cancel')");
+  expect(!/Most compatible|Classic/.test(sheet) && /post-quantum/.test(sheet), `New key sheet: ${sheet}`);
+  await newKey({ classic: true });
+  await openCard(0);
+  const cardWarn = await text(`${card(0)} >> .support.warn`);
+  await toLockStep();
+  await click(L + ".chips .chip:not(:has-text('Paste')) >> nth=0");
+  const encWarn = await text(L + ".support.warn");
+  await setClip("age1tag1qpzry9x8gf2tvdw0s3jn54khce6mua7l");
+  await click(L + ".chip:has-text('Paste a key')");
+  const tagErr = await text(L + ".err");
+  expect(/Classic key: not safe/.test(cardWarn || "") && /Classic keys aren't safe/.test(encWarn || "") && /Hardware-key/.test(tagErr || ""), `card: ${cardWarn}; encrypt: ${encWarn}; hardware: ${tagErr}`);
 });
 await run("K3", [5], "Pasting random text as a key shows an error under the chips", async () => {
   await setClip("just some words");
@@ -511,8 +537,6 @@ await run("W9", [11], "Home and back through Recents keeps the result", async ()
 });
 
 // ---------- what used to need a person: looks, sharing, the Files app, age on a computer ----------
-const AGEGO = process.env.AGEGO || new URL("./agego/agego", import.meta.url).pathname;
-const agego = (...a) => execFileSync(AGEGO, a, { encoding: "utf8" });
 
 await run("A1", [3], "About shows the version", async () => {
   await start(); await tab("Encrypt");

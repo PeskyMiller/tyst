@@ -3,7 +3,7 @@
 //
 //	agego enc-pass PASSPHRASE IN OUT    agego dec-pass PASSPHRASE IN OUT
 //	agego enc-key  RECIPIENT  IN OUT    agego dec-key  IDENTITY   IN OUT
-//	agego keygen-pq                     (prints a post-quantum identity and its recipient)
+//	agego keygen-pq | keygen-classic    (prints an identity and its recipient)
 package main
 
 import (
@@ -16,6 +16,14 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "keygen-classic" {
+		// Legacy keys, to check Tyst still opens files locked to them and warns about them.
+		id, err := age.GenerateX25519Identity() //nolint:staticcheck // deprecated in age 1.4 on purpose
+		check(err)
+		fmt.Println(id.String())
+		fmt.Println(id.Recipient().String())
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "keygen-pq" {
 		id, err := age.GenerateHybridIdentity()
 		check(err)

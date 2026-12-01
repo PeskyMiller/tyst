@@ -41,7 +41,11 @@ jobs:
         working-directory: e2e/agego
         run: |
           go mod tidy
-          git diff --exit-code go.sum || { echo "::error::The age helper's module checksums changed from the pinned go.sum."; exit 1; }
+          if ! git diff --quiet go.sum; then
+            sed 's/^/GOSUM /' go.sum
+            echo "::error::The age helper's module checksums differ from the pinned go.sum (printed above)."
+            exit 1
+          fi
           go mod verify
           go build -o agego .
 
