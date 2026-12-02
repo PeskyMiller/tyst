@@ -114,12 +114,12 @@ function hardwareKey(pq) {
   const secretKey = p256.utils.randomSecretKey(), pub = p256.getPublicKey(secretKey, true);
   return { pq, pub, secretKey, recipient: bech32.encode("age1tag", bech32.toWords(pub), false) };
 }
-// The hardware key's side, written out again from RFC 9180 and age's spec (C2SP age, tagged recipients),
-// so a mistake in tag.js isn't simply repeated here. CI also checks against the Go age library.
+// The hardware key's side, written out from RFC 9180 and age's spec (C2SP age, tagged recipients), for the
+// stanzas the library writes (p256tag, mlkem768p256tag). CI also checks against the Go age library.
 const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
 const te = x => new TextEncoder().encode(x);
 function hardwareIdentity(k) {
-  const type = k.pq ? "mlkem768p256tagv2" : "p256tagv2", kem = k.pq ? 0x0050 : 0x0010;
+  const type = k.pq ? "mlkem768p256tag" : "p256tag", kem = k.pq ? 0x0050 : 0x0010;
   const suite = cat(te("HPKE"), new Uint8Array([0, kem, 0, 1, 0, 3]));
   const lx = (sfx, salt, label, ikm) => extract(sha256, cat(te("HPKE-v1"), sfx, te(label), ikm), salt);
   const le = (sfx, prk, label, info, n) => expand(sha256, prk, cat(new Uint8Array([0, n]), te("HPKE-v1"), sfx, te(label), info), n);
@@ -127,7 +127,8 @@ function hardwareIdentity(k) {
     for (const st of stanzas) {
       if (st.args[0] !== type) continue;
       const label = te("age-encryption.org/" + type), tag = base64nopad.decode(st.args[1]), encKey = base64nopad.decode(st.args[2]);
-      const want = extract(sha256, cat(encKey, sha256(k.pub)), label).subarray(0, 4);
+      // The tag hashes the P-256 part of the key (all of it for a classic key), cut to 4 bytes.
+      const want = extract(sha256, cat(encKey, sha256(k.pq ? k.pub.subarray(1184) : k.pub).subarray(0, 4)), label).subarray(0, 4);
       if (tag.some((b, i) => b !== want[i])) continue;
       let ss;
       if (k.pq) ss = MLKEM768P256.decapsulate(encKey, k.secretKey);
@@ -144,14 +145,14 @@ function hardwareIdentity(k) {
   } };
 }
 
-test("hardware-key recipients: Tyst writes age 1.4's v2 stanzas, and the hardware key opens them", async () => {
+test("hardware-key recipients: the library writes the files, and the hardware key opens them", async () => {
   for (const pq of [false, true]) {
     const k = hardwareKey(pq);
     assert.deepEqual(c.checkRecipient(k.recipient), { key: k.recipient, pq, hw: true });
     const bin = c.dearmor(await c.encryptArmored("for the hardware key", { recipients: [k.recipient] }));
     const header = new TextDecoder("latin1").decode(bin).split("\n---")[0];
-    assert.match(header, new RegExp("\n-> " + (pq ? "mlkem768p256tagv2" : "p256tagv2") + " \\S{6} \\S+\n"));
-    assert.doesNotMatch(header, /p256tag /);   // never the older kind
+    // The library's format (age 1.3). When the library writes age 1.4's …v2 stanzas, update this test.
+    assert.match(header, new RegExp("\n-> " + (pq ? "mlkem768p256tag" : "p256tag") + " \\S{6} \\S+\n"));
     assert.equal(c.detectLock(bin).lock, "hw");
     const d = new age.Decrypter(); d.addIdentity(hardwareIdentity(k));
     assert.equal(dec(await d.decrypt(bin)), "for the hardware key");

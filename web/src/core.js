@@ -1,7 +1,8 @@
 // Everything that touches the age format. The encryption itself is done by the age-encryption
 // library; this file turns its errors into messages for people and reads file headers.
 import * as age from "age-encryption";
-import { TagRecipient, parseTagRecipient } from "./tag.js";
+import { bech32 } from "@scure/base";
+import { p256 } from "@noble/curves/nist.js";
 
 const ARMOR_BEGIN = "-----BEGIN AGE ENCRYPTED FILE-----";
 
@@ -22,16 +23,35 @@ export function checkRecipient(input) {
   if (/^AGE-SECRET-KEY-/i.test(r)) return { secret: true, error: "That's a secret key. Never share it: anyone who has it can open your files. To use it yourself, go to Keys › I already have a key." };
   if (/^AGE-PLUGIN-/i.test(r)) return { error: "That's a plugin key, not a public key. Use the age1… public key." };
   if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
-  // Hardware keys, written the way age 1.4 writes them (see tag.js).
+  // Hardware keys. The library writes files for them in the format age 1.3 introduced (p256tag,
+  // mlkem768p256tag). age 1.4 writes a newer one (…v2), because with the older one someone with a lot of
+  // computing power could tell which files were sent to the same person (not what's in them). Tyst
+  // uses the library as it is, rather than its own encryption code, and gets the newer format when
+  // the library does. Hardware-key plugins open both.
   if (/^age1tag/i.test(r)) {
-    const t = parseTagRecipient(r);
+    const t = parseTagRecipient(r), key = r.toLowerCase();   // the library wants lower case
     if (!t) return { error: "That public key isn't valid. Check that you copied all of it." };
-    return { key: r, pq: t.pq, hw: true };
+    try { new age.Encrypter().addRecipient(key); } catch { return { error: "That public key isn't valid. Check that you copied all of it." }; }
+    return { key, pq: t.pq, hw: true };
   }
   const kind = RECIPIENT_KINDS.find(([prefix]) => r.toLowerCase().startsWith(prefix));
   if (!kind) return { error: "That isn't a public key. Public keys start with age1." };
   try { new age.Encrypter().addRecipient(r); } catch { return { error: "That public key isn't valid. Check that you copied all of it." }; }
   return { key: r, pq: kind[1] };
+}
+
+// Reads an age1tag1… or age1tagpq1… key without encrypting anything: is it well formed, and is its
+// P-256 part a point on the curve? Returns { pq } or null. (The library only checks the length.)
+function parseTagRecipient(s) {
+  const lower = s.toLowerCase();
+  if (s !== lower && s !== s.toUpperCase()) return null;   // Bech32 is all one case
+  try {
+    const { prefix, words } = bech32.decode(lower, false), bytes = bech32.fromWords(words);
+    if (prefix === "age1tag" && bytes.length === 33) { p256.Point.fromBytes(bytes); return { pq: false }; }
+    // ML-KEM-768 public key (1184 bytes), then an uncompressed P-256 point (65 bytes).
+    if (prefix === "age1tagpq" && bytes.length === 1249) { p256.Point.fromBytes(bytes.subarray(1184)); return { pq: true }; }
+  } catch { /* not Bech32, or not a point on the curve */ }
+  return null;
 }
 
 // Big files are fed to the library in 1 MB pieces, so onProgress(done, total) can say how far it is.
@@ -69,7 +89,7 @@ export async function encryptArmored(data, opts, onProgress) {
     if (bad) throw new Error(bad.error);
     // A classic key next to a post-quantum one would undo the post-quantum protection.
     if (new Set(checked.map(r => r.pq)).size > 1) throw new Error("Post-quantum and classic keys can't be mixed in one file.");
-    for (const r of checked) e.addRecipient(r.hw ? new TagRecipient(r.key) : r.key);
+    for (const r of checked) e.addRecipient(r.key);
   }
   const out = withProgress(data, onProgress) ? await readAll(await e.encrypt(piecesOf(data, onProgress))) : await e.encrypt(data);
   return age.armor.encode(out);

@@ -74,7 +74,10 @@ itself also refuses any update that isn't signed with this key.
 - Files up to 100 MB.
 - Hardware keys (`age1tag1…`, `age1tagpq1…`, for a YubiKey or a computer's security chip): Tyst can
   lock files to them, but can't open files locked only to them. Open those on the computer the key
-  belongs to.
+  belongs to. Tyst writes these files in age 1.3's format, because the library it uses does; age 1.4
+  writes a newer one. With the older format, someone with a lot of computing power could tell which
+  files were sent to the same hardware key, though not what's in them or whose key it is. Tyst moves
+  to the newer format when the library does.
 - SSH keys and age plugins aren't supported.
 
 ## Privacy and security

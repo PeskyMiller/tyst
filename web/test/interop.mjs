@@ -1,5 +1,6 @@
-// Checks files Tyst locks to a hardware key open with the official Go age library (age 1.4), using a test
-// hardware key built on Go's own HPKE and tag code (e2e/agego). Run in CI after building the helper:
+// Checks files Tyst locks to a hardware key (written by the age-encryption library) open with the official
+// Go age library (age 1.4), using a test hardware key built on Go's own HPKE and tag code (e2e/agego).
+// Run in CI after building the helper:
 //
 //   node test/interop.mjs path/to/agego
 import { execFileSync } from "node:child_process";

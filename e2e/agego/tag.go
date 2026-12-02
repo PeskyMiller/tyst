@@ -14,12 +14,13 @@ import (
 
 // A stand-in for a hardware key (a YubiKey, a computer's security chip): an age1tag1… or age1tagpq1…
 // identity derived from a seed, built on Go's HPKE and age 1.4's own tag code. It's what age's tests use
-// (filippo.io/age/tag/internal/tagtest, which can't be imported from here), except that it opens only the
-// stanzas age 1.4 writes, p256tagv2 and mlkem768p256tagv2: if Tyst ever writes the older kind, the check fails.
+// (filippo.io/age/tag/internal/tagtest, which can't be imported from here), and like hardware-key plugins
+// it opens both the stanzas age 1.3 introduced (p256tag, mlkem768p256tag), which the library Tyst uses
+// writes, and the ones age 1.4 writes (p256tagv2, mlkem768p256tagv2).
 type tagIdentity struct {
 	k      hpke.PrivateKey
 	r      *tag.Recipient
-	stanza string
+	stanza string // the age 1.3 stanza type; age 1.4's adds "v2"
 	encLen int
 }
 
@@ -30,13 +31,13 @@ func newTagIdentity(kind, seed string) *tagIdentity {
 		check(err)
 		r, err := tag.NewClassicRecipient(compressP256(k.PublicKey().Bytes())) //nolint:staticcheck // classic on purpose
 		check(err)
-		return &tagIdentity{k, r, "p256tagv2", 65}
+		return &tagIdentity{k, r, "p256tag", 65}
 	case "pq":
 		k, err := hpke.MLKEM768P256().DeriveKeyPair([]byte(seed))
 		check(err)
 		r, err := tag.NewHybridRecipient(k.PublicKey().Bytes())
 		check(err)
-		return &tagIdentity{k, r, "mlkem768p256tagv2", 1088 + 65}
+		return &tagIdentity{k, r, "mlkem768p256tag", 1088 + 65}
 	}
 	check(fmt.Errorf("unknown hardware key kind %q (classic or pq)", kind))
 	return nil
@@ -53,7 +54,13 @@ func compressP256(p []byte) []byte {
 func (i *tagIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 	b64 := base64.RawStdEncoding.Strict()
 	for _, s := range stanzas {
-		if s.Type != i.stanza {
+		var computeTag func(enc []byte) ([]byte, error)
+		switch s.Type {
+		case i.stanza:
+			computeTag = i.r.Tag //nolint:staticcheck // the age 1.3 stanzas, on purpose
+		case i.stanza + "v2":
+			computeTag = i.r.TagV2
+		default:
 			continue
 		}
 		if len(s.Args) != 2 {
@@ -67,7 +74,7 @@ func (i *tagIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 		if err != nil || len(enc) != i.encLen {
 			return nil, errors.New("malformed encapsulated key")
 		}
-		want, err := i.r.TagV2(enc)
+		want, err := computeTag(enc)
 		if err != nil {
 			return nil, err
 		}

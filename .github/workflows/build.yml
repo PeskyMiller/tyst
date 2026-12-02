@@ -89,8 +89,8 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-  # Files Tyst locks to a hardware key (age1tag1…, age1tagpq1…) must open with the official Go age library.
-  # Tyst writes these itself (web/src/tag.js), so this checks them against Go's own code on every change.
+  # Files Tyst locks to a hardware key (age1tag1…, age1tagpq1…) must open with the official Go age library,
+  # the way a YubiKey or a computer's security chip would open them.
   hardware-keys:
     runs-on: ubuntu-latest
     steps:
