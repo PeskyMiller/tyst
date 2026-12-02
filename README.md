@@ -38,6 +38,19 @@ The details, and the limits Tyst can't get around, are in the [security review](
 Download the APK from the [latest release](https://github.com/PeskyMiller/tyst/releases/latest) and
 open it on your phone. Android 8.0 or newer.
 
+### Get updates automatically
+
+Tyst never checks for updates itself, because it has no internet access. To be told when a new
+version is out, use [Obtainium](https://github.com/ImranR98/Obtainium), an open-source app that
+installs and updates apps straight from their GitHub releases:
+
+1. Install Obtainium from its GitHub releases, IzzyOnDroid or F-Droid.
+2. In Obtainium, tap **Add app**, paste `https://github.com/PeskyMiller/tyst` and tap **Add**.
+3. Install Tyst from there, or let Obtainium take over a copy you already installed from GitHub.
+
+Obtainium needs internet access to do this; Tyst still doesn't. Whichever way you install, Android
+only accepts updates signed with Tyst's key (below).
+
 ### Check your download
 
 Each release lists the APK's SHA-256 checksum. On a computer:
