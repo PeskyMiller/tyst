@@ -253,7 +253,6 @@ await run("P5", [], "After saving an encrypted file, a note says the original is
   await click(L + ".bottom .btn.fill");
   await pg().waitForSelector(L + ".done", { timeout: 30_000 }); await sleep(800);
   const before = await text(L + "main .note");
-  await sh("rm -f '/sdcard/Download/note.txt.age' '/sdcard/Download/note.txt (1).age'");
   await click(L + ".card .btn:has-text('Save')");
   await sleep(3000);
   await tapUi(/^(SAVE|Save)$/); await sleep(3000);
