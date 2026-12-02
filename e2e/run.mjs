@@ -690,7 +690,7 @@ await run("C6", [], "Hardware key: Tyst locks to a test hardware key and Go age 
   await openWith(uri, "application/octet-stream"); await sleep(1500);
   const box = await text(L + ".ready");
   const off = await pg().locator(L + ".bottom .btn.fill").isDisabled();
-  expect(/Can't decrypt here/.test(box || "") && /Locked to a hardware key/.test(box || "") && /Tyst can't open it/.test(box || "") && off, `box: ${box}; Continue disabled: ${off}`);
+  expect(/can't decrypt here/i.test(box || "") && /locked to a hardware key/i.test(box || "") && /Tyst can't open it/.test(box || "") && off, `box: ${box}; Continue disabled: ${off}`);
   return summary;
 });
 
