@@ -88,3 +88,36 @@ jobs:
           name: tyst-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+  # Files Tyst locks to a hardware key (age1tag1…, age1tagpq1…) must open with the official Go age library.
+  # Tyst writes these itself (web/src/tag.js), so this checks them against Go's own code on every change.
+  hardware-keys:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the age helper (the official Go age library, pinned in go.sum)
+        working-directory: e2e/agego
+        run: |
+          go mod tidy
+          if ! git diff --quiet go.sum; then
+            sed 's/^/GOSUM /' go.sum
+            echo "::error::The age helper's module checksums differ from the pinned go.sum (printed above)."
+            exit 1
+          fi
+          go mod verify
+          go build -o agego .
+
+      - name: Lock files with Tyst, open them with Go age 1.4
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          node test/interop.mjs ../e2e/agego/agego

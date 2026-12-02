@@ -1,6 +1,7 @@
 // Everything that touches the age format. The encryption itself is done by the age-encryption
 // library; this file turns its errors into messages for people and reads file headers.
 import * as age from "age-encryption";
+import { TagRecipient, parseTagRecipient } from "./tag.js";
 
 const ARMOR_BEGIN = "-----BEGIN AGE ENCRYPTED FILE-----";
 
@@ -13,16 +14,20 @@ export function parseIdentities(text) {
 // Anything else is refused, so a new kind can't slip past the mixing check below.
 const RECIPIENT_KINDS = [["age1pq1", true], ["age1", false]];
 
-// Checks one public key. Returns { key, pq } or { error } with a message for people.
+// Checks one public key. Returns { key, pq, hw } or { error } with a message for people.
+// hw: a hardware key (age1tag1… or age1tagpq1…), which Tyst can lock files to but never open.
 export function checkRecipient(input) {
   const r = (input || "").trim();
   // The easy slip: pasting the secret half where the public half belongs. Say so plainly.
   if (/^AGE-SECRET-KEY-/i.test(r)) return { secret: true, error: "That's a secret key. Never share it: anyone who has it can open your files. To use it yourself, go to Keys › I already have a key." };
   if (/^AGE-PLUGIN-/i.test(r)) return { error: "That's a plugin key, not a public key. Use the age1… public key." };
   if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
-  // Hardware keys: age 1.4 changed how files for them are written (the old way lets files sent to the
-  // same person be linked), and the library Tyst uses still writes the old way.
-  if (/^age1tag/i.test(r)) return { error: "Hardware-key recipients (age1tag…) aren't supported yet. Use an age1pq1… public key." };
+  // Hardware keys, written the way age 1.4 writes them (see tag.js).
+  if (/^age1tag/i.test(r)) {
+    const t = parseTagRecipient(r);
+    if (!t) return { error: "That public key isn't valid. Check that you copied all of it." };
+    return { key: r, pq: t.pq, hw: true };
+  }
   const kind = RECIPIENT_KINDS.find(([prefix]) => r.toLowerCase().startsWith(prefix));
   if (!kind) return { error: "That isn't a public key. Public keys start with age1." };
   try { new age.Encrypter().addRecipient(r); } catch { return { error: "That public key isn't valid. Check that you copied all of it." }; }
@@ -64,7 +69,7 @@ export async function encryptArmored(data, opts, onProgress) {
     if (bad) throw new Error(bad.error);
     // A classic key next to a post-quantum one would undo the post-quantum protection.
     if (new Set(checked.map(r => r.pq)).size > 1) throw new Error("Post-quantum and classic keys can't be mixed in one file.");
-    for (const r of checked) e.addRecipient(r.key);
+    for (const r of checked) e.addRecipient(r.hw ? new TagRecipient(r.key) : r.key);
   }
   const out = withProgress(data, onProgress) ? await readAll(await e.encrypt(piecesOf(data, onProgress))) : await e.encrypt(data);
   return age.armor.encode(out);
@@ -89,15 +94,18 @@ export function stanzaTypes(raw) {
 }
 
 // Stanza types of classic (not post-quantum) keys. A file locked to any of these is only as strong as that key.
-const CLASSIC_STANZAS = ["X25519", "p256tag", "piv-p256", "ssh-ed25519", "ssh-rsa"];
+const CLASSIC_STANZAS = ["X25519", "p256tag", "p256tagv2", "piv-p256", "ssh-ed25519", "ssh-rsa"];
 const isPQStanza = t => /mlkem/i.test(t);
+// Hardware keys (YubiKeys, a computer's security chip): their secret key never leaves the device.
+const HARDWARE_STANZAS = ["p256tag", "p256tagv2", "mlkem768p256tag", "mlkem768p256tagv2", "piv-p256"];
 
-// How a file is locked: "pass", "pq" (only post-quantum keys), "mixed" (post-quantum and classic keys)
-// or "key" (classic keys). Also returns the binary file.
+// How a file is locked: "pass", "hw" (only hardware keys, so Tyst can't open it), "pq" (only post-quantum
+// keys), "mixed" (post-quantum and classic keys) or "key" (classic keys). Also returns the binary file.
 export function detectLock(input) {
   const raw = toBinary(input);
   const types = stanzaTypes(raw);
   if (types.includes("scrypt")) return { lock: "pass", raw };
+  if (types.length && types.every(t => HARDWARE_STANZAS.includes(t))) return { lock: "hw", raw };
   const pq = types.some(isPQStanza), classic = types.some(t => CLASSIC_STANZAS.includes(t));
   return { lock: pq && classic ? "mixed" : pq ? "pq" : "key", raw };
 }
@@ -122,6 +130,7 @@ export async function decryptAny(input, opts, onProgress) {
   if (types.includes("scrypt") && !opts.passphrase) throw new Error("This file is locked with a passphrase, not a key. Enter the passphrase.");
   if (types.includes("scrypt") && scryptLogN(raw) > MAX_SCRYPT_LOG_N) throw new Error("This file's passphrase protection needs more memory than a phone can spare. Open it with age on a computer.");
   if (types.length && !types.includes("scrypt") && !ids.length) throw new Error("This file is locked to a key, not a passphrase. Paste the secret key.");
+  if (types.length && types.every(t => HARDWARE_STANZAS.includes(t))) throw new Error("This file is locked to a hardware key. Tyst can't open it. Use the computer with the hardware key.");
   const d = new age.Decrypter();
   if (opts.passphrase) d.addPassphrase(opts.passphrase);
   for (const id of ids) {

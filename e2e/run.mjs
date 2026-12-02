@@ -244,6 +244,24 @@ await run("P4", [55], "Save: locking in the Save screen wipes at once, and leave
   expect(!/message/.test(r.files), `files: ${r.files}`);
   expect(r.n && r.n.includes("when the phone locked"), `note: ${r.n}`);
 });
+await run("P5", [], "After saving an encrypted file, a note says the original is still on the phone", async () => {
+  await start();
+  await shareIn([U["note.txt"]], "text/plain"); await attach();
+  await pg().waitForSelector(L + ".list .row", { timeout: 10_000 });
+  await click(L + ".bottom .btn.fill");
+  await pg().locator("#pass").fill("correct horse battery staple 42");
+  await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector(L + ".done", { timeout: 30_000 }); await sleep(800);
+  const before = await text(L + "main .note");
+  await sh("rm -f '/sdcard/Download/note.txt.age' '/sdcard/Download/note.txt (1).age'");
+  await click(L + ".card .btn:has-text('Save')");
+  await sleep(3000);
+  await tapUi(/^(SAVE|Save)$/); await sleep(3000);
+  await openFromIcon(); await sleep(1500);
+  const after = await text(L + "main .note");
+  expect(!before && /The original file is still on your phone/.test(after || ""), `before saving: ${before}; after: ${after}`);
+  return after;
+});
 
 // ---------- keys and the real clipboard ----------
 await run("K1", [18], "Removing a key clears its public key from the clipboard", async () => {
@@ -322,10 +340,11 @@ await run("K11", [], "Classic keys: only post-quantum keys are made; a classic k
   await toLockStep();
   await click(L + ".chips .chip:not(:has-text('Paste')) >> nth=0");
   const encWarn = await text(L + ".support.warn");
-  await setClip("age1tag1qpzry9x8gf2tvdw0s3jn54khce6mua7l");
+  // A classic hardware key goes with a classic key, and says what it is.
+  await setClip(agego("keygen-tag", "classic", "tyst e2e classic").trim());
   await click(L + ".chip:has-text('Paste a key')");
-  const tagErr = await text(L + ".err");
-  expect(/Classic key: not safe/.test(cardWarn || "") && /Classic keys aren't safe/.test(encWarn || "") && /Hardware-key/.test(tagErr || ""), `card: ${cardWarn}; encrypt: ${encWarn}; hardware: ${tagErr}`);
+  const rows = (await pg().locator(L + ".list .row").allInnerTexts()).join(" | ");
+  expect(/Classic key: not safe/.test(cardWarn || "") && /Classic keys aren't safe/.test(encWarn || "") && /Hardware key · classic/.test(rows), `card: ${cardWarn}; encrypt: ${encWarn}; rows: ${rows}`);
 });
 await run("K3", [5], "Pasting random text as a key shows an error under the chips", async () => {
   await start(); await newKey(); await toLockStep();
@@ -649,6 +668,30 @@ await run("C5", [], "A post-quantum key made by age can be added to Tyst and ope
   await pg().waitForSelector(L + ".preview", { timeout: 60_000 }); await sleep(800);
   if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
   expect((await text(L + "main")).includes("made with an age key"), "Tyst didn't open it");
+});
+await run("C6", [], "Hardware key: Tyst locks to a test hardware key and Go age 1.4 opens it; Decrypt says Tyst can't open such a file", async () => {
+  const seed = "tyst e2e pq", rcpt = agego("keygen-tag", "pq", seed).trim();
+  await start(); await toLockStep();
+  await setClip(rcpt);
+  await click(L + ".chip:has-text('Paste a key')");
+  const row = await text(L + ".list .row");
+  await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector(L + ".done", { timeout: 30_000 }); await sleep(600);
+  const summary = await text(L + ".done .muted");
+  await click(L + ".btn:has-text('Copy as text')");
+  const armored = await clip();
+  fs.writeFileSync("/tmp/hw.age", armored);
+  agego("dec-tag-pq", seed, "/tmp/hw.age", "/tmp/hw.txt");
+  const out = fs.readFileSync("/tmp/hw.txt", "utf8");
+  expect(/Hardware key · post-quantum/.test(row || "") && summary === "Locked to a hardware key" && out === "for the key tests", `row: ${row}; summary: ${summary}; age opened: ${JSON.stringify(out)}`);
+  // The same file, opened in Tyst: it says it can't, and Continue stays off.
+  await device.push(Buffer.from(armored), "/data/local/tmp/hw.age.src");
+  const uri = await mediaFile("hw.txt.age", "cat /data/local/tmp/hw.age.src");
+  await openWith(uri, "application/octet-stream"); await sleep(1500);
+  const box = await text(L + ".ready");
+  const off = await pg().locator(L + ".bottom .btn.fill").isDisabled();
+  expect(/Can't decrypt here/.test(box || "") && /Locked to a hardware key/.test(box || "") && /Tyst can't open it/.test(box || "") && off, `box: ${box}; Continue disabled: ${off}`);
+  return summary;
 });
 
 await run("D3", [38], "A second share while a big one is arriving is turned away; the first arrives", async () => {
