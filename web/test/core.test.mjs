@@ -98,19 +98,91 @@ test("checkRecipient accepts real keys and explains bad ones", async () => {
 
 // age 1.4 changed how files for hardware keys are written; the library still writes the old, linkable
 // way, so Tyst refuses hardware-key (age1tag…) recipients, classic and post-quantum, until it can.
-test("hardware-key recipients are refused, also when encrypting", async () => {
-  const W = new URL("../node_modules/", import.meta.url).href;
-  const { ml_kem768 } = await import(W + "@noble/post-quantum/ml-kem.js");
-  const { p256 } = await import(W + "@noble/curves/nist.js");
-  const { bech32 } = await import(W + "@scure/base/index.js");
-  const b = new Uint8Array(1249);
-  b.set(ml_kem768.keygen().publicKey); b.set(p256.getPublicKey(p256.utils.randomSecretKey(), false), 1184);
-  const tagpq = bech32.encode("age1tagpq", bech32.toWords(b), false);
-  const tag = bech32.encode("age1tag", bech32.toWords(p256.getPublicKey(p256.utils.randomSecretKey(), true)), false);
-  for (const r of [tagpq, tag]) assert.match(c.checkRecipient(r).error, /Hardware-key recipients/);
-  await assert.rejects(c.encryptArmored("x", { recipients: [tagpq] }), /Hardware-key recipients/);
+// Hardware keys, made here in software: a P-256 key (age1tag1…) or ML-KEM-768 + P-256 (age1tagpq1…).
+const W = new URL("../node_modules/", import.meta.url).href;
+const { p256 } = await import(W + "@noble/curves/nist.js");
+const { MLKEM768P256 } = await import(W + "@noble/post-quantum/hybrid.js");
+const { bech32, base64nopad } = await import(W + "@scure/base/index.js");
+const { sha256 } = await import(W + "@noble/hashes/sha2.js");
+const { extract, expand } = await import(W + "@noble/hashes/hkdf.js");
+const { chacha20poly1305 } = await import(W + "@noble/ciphers/chacha.js");
+function hardwareKey(pq) {
+  if (pq) {
+    const { publicKey, secretKey } = MLKEM768P256.keygen();
+    return { pq, pub: publicKey, secretKey, recipient: bech32.encode("age1tagpq", bech32.toWords(publicKey), false) };
+  }
+  const secretKey = p256.utils.randomSecretKey(), pub = p256.getPublicKey(secretKey, true);
+  return { pq, pub, secretKey, recipient: bech32.encode("age1tag", bech32.toWords(pub), false) };
+}
+// The hardware key's side, written out from RFC 9180 and age's spec (C2SP age, tagged recipients), for the
+// stanzas the library writes (p256tag, mlkem768p256tag). CI also checks against the Go age library.
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+const te = x => new TextEncoder().encode(x);
+function hardwareIdentity(k) {
+  const type = k.pq ? "mlkem768p256tag" : "p256tag", kem = k.pq ? 0x0050 : 0x0010;
+  const suite = cat(te("HPKE"), new Uint8Array([0, kem, 0, 1, 0, 3]));
+  const lx = (sfx, salt, label, ikm) => extract(sha256, cat(te("HPKE-v1"), sfx, te(label), ikm), salt);
+  const le = (sfx, prk, label, info, n) => expand(sha256, prk, cat(new Uint8Array([0, n]), te("HPKE-v1"), sfx, te(label), info), n);
+  return { unwrapFileKey(stanzas) {
+    for (const st of stanzas) {
+      if (st.args[0] !== type) continue;
+      const label = te("age-encryption.org/" + type), tag = base64nopad.decode(st.args[1]), encKey = base64nopad.decode(st.args[2]);
+      // The tag hashes the P-256 part of the key (all of it for a classic key), cut to 4 bytes.
+      const want = extract(sha256, cat(encKey, sha256(k.pq ? k.pub.subarray(1184) : k.pub).subarray(0, 4)), label).subarray(0, 4);
+      if (tag.some((b, i) => b !== want[i])) continue;
+      let ss;
+      if (k.pq) ss = MLKEM768P256.decapsulate(encKey, k.secretKey);
+      else {
+        const ks = cat(te("KEM"), new Uint8Array([0, 0x10]));
+        const dh = p256.getSharedSecret(k.secretKey, encKey, true).subarray(1);
+        ss = le(ks, lx(ks, undefined, "eae_prk", dh), "shared_secret", cat(encKey, p256.getPublicKey(k.secretKey, false)), 32);
+      }
+      const ctx = cat(new Uint8Array([0]), lx(suite, undefined, "psk_id_hash", new Uint8Array(0)), lx(suite, undefined, "info_hash", label));
+      const secret = lx(suite, ss, "secret", new Uint8Array(0));
+      return chacha20poly1305(le(suite, secret, "key", ctx, 32), le(suite, secret, "base_nonce", ctx, 12)).decrypt(st.body);
+    }
+    return null;
+  } };
+}
+
+test("hardware-key recipients: the library writes the files, and the hardware key opens them", async () => {
+  for (const pq of [false, true]) {
+    const k = hardwareKey(pq);
+    assert.deepEqual(c.checkRecipient(k.recipient), { key: k.recipient, pq, hw: true });
+    const bin = c.dearmor(await c.encryptArmored("for the hardware key", { recipients: [k.recipient] }));
+    const header = new TextDecoder("latin1").decode(bin).split("\n---")[0];
+    // The library's format (age 1.3). When the library writes age 1.4's …v2 stanzas, update this test.
+    assert.match(header, new RegExp("\n-> " + (pq ? "mlkem768p256tag" : "p256tag") + " \\S{6} \\S+\n"));
+    assert.equal(c.detectLock(bin).lock, "hw");
+    const d = new age.Decrypter(); d.addIdentity(hardwareIdentity(k));
+    assert.equal(dec(await d.decrypt(bin)), "for the hardware key");
+    // Another hardware key's identity doesn't match it.
+    const other = new age.Decrypter(); other.addIdentity(hardwareIdentity(hardwareKey(pq)));
+    await assert.rejects(other.decrypt(bin));
+    // And Tyst says plainly it can't open it, instead of asking for a secret key.
+    await assert.rejects(c.decryptAny(bin, { identities: ["AGE-SECRET-KEY-1QQQQ"] }), /hardware key/);
+  }
+});
+
+test("hardware keys follow the mixing rule, and bad ones are explained", async () => {
+  const tag = hardwareKey(false).recipient, tagpq = hardwareKey(true).recipient;
   const classic = await c.newKey(false), pq = await c.newKey(true);
-  await assert.rejects(c.encryptArmored("x", { recipients: [pq.pub, classic.pub] }), /can't be mixed/);
+  // Post-quantum hardware key with a normal post-quantum key: fine, and still opens with the normal key.
+  const both = c.dearmor(await c.encryptArmored("x", { recipients: [tagpq, pq.pub] }));
+  assert.equal(c.detectLock(both).lock, "pq");
+  assert.equal(dec(await c.decryptAny(both, { identities: c.parseIdentities(c.keyFile(pq)) })), "x");
+  const both2 = c.dearmor(await c.encryptArmored("y", { recipients: [tag, classic.pub] }));
+  assert.equal(c.detectLock(both2).lock, "key");
+  await assert.rejects(c.encryptArmored("x", { recipients: [tag, pq.pub] }), /can't be mixed/);
+  await assert.rejects(c.encryptArmored("x", { recipients: [tagpq, classic.pub] }), /can't be mixed/);
+  await assert.rejects(c.encryptArmored("x", { recipients: [tag, tagpq] }), /can't be mixed/);
+  assert.equal(c.checkRecipient(tag.toUpperCase()).hw, true);
+  // Typos, a point that isn't on the curve, and a key cut short.
+  assert.match(c.checkRecipient(tag.slice(0, -1) + (tag.endsWith("q") ? "p" : "q")).error, /isn't valid/);
+  const offCurve = new Uint8Array(33); offCurve[0] = 2; offCurve.fill(0xff, 1);
+  assert.match(c.checkRecipient(bech32.encode("age1tag", bech32.toWords(offCurve), false)).error, /isn't valid/);
+  assert.match(c.checkRecipient(tagpq.slice(0, 200)).error, /isn't valid/);
+  assert.match(c.checkRecipient("AGE-PLUGIN-YUBIKEY-1QQQQ").error, /plugin key/);
   assert.match(c.checkRecipient("age1zzz").error, /isn't valid/);
   assert.match(c.checkRecipient("hello").error, /start with age1/);
 });

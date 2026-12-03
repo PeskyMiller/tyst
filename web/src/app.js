@@ -392,7 +392,7 @@ function encLock() {
     };
     body = [h("p", { class: "lead" }, "Add the public key of whoever should open it. Only their secret key will."),
       E.recips.length
-        ? h("div", { class: "list" }, E.recips.map((r, i) => fileRow(r.label || "Pasted key", (r.pq ? "Post-quantum · " : "Classic · ") + short(r), () => { E.recips.splice(i, 1); E.err = ""; render(); }, "key")))
+        ? h("div", { class: "list" }, E.recips.map((r, i) => fileRow(r.label || "Pasted key", r.hw ? (r.pq ? "Hardware key · post-quantum" : "Hardware key · classic") : (r.pq ? "Post-quantum · " : "Classic · ") + short(r), () => { E.recips.splice(i, 1); E.err = ""; render(); }, "key")))
         : h("p", { class: "muted" }, "No keys added yet."),
       h("div", { class: "chips" },
         h("button", { class: "chip", type: "button", onclick: async () => {
@@ -404,7 +404,7 @@ function encLock() {
           onclick: () => { if (has(k.pub)) { E.recips = E.recips.filter(r => r.key !== k.pub); E.err = ""; render(); } else addKey(k.pub, k.name); } },
           icon(has(k.pub) ? "check" : "key", true), k.name))),
       err,
-      E.recips.some(r => !r.pq) ? h("p", { class: "support warn", role: "status" }, "Classic keys aren't safe against future quantum computers. If you can, ask for a post-quantum key (it starts with age1pq1).") : null,
+      E.recips.some(r => !r.pq) ? h("p", { class: "support warn", role: "status" }, "Classic keys aren't safe against future quantum computers." + (E.recips.some(r => !r.pq && !r.hw) ? " If you can, ask for a post-quantum key (it starts with age1pq1)." : "")) : null,
       // Keys removed this session (backed up, or they'd have been refused): a reminder that stays as
       // long as the key is chosen, not a message that's gone before it's read.
       ...E.recips.map(r => S.removed.find(x => x.pub === r.key)).filter(Boolean).map(g =>
@@ -420,16 +420,19 @@ function encLock() {
 
 async function runEncrypt() {
   const E = S.enc;
-  let opts;
+  let opts, hw = 0;
   if (E.method === "pass") {
     if (!E.pass) { E.err = "Enter a passphrase, or tap Generate."; render(); return; }
     opts = { passphrase: E.pass };
   } else {
     opts = { recipients: E.recips.map(r => r.key) };
+    hw = E.recips.filter(r => r.hw).length;
     if (!opts.recipients.length) { E.err = "Add the public key of whoever should open it."; render(); return; }
   }
   const sources = E.src === "file" ? E.files.slice() : [{ name: "message.txt", size: E.text.length, text: E.text }];
-  const summary = opts.passphrase != null ? "Locked with a passphrase" : `Locked to ${plural(opts.recipients.length, "key", "keys")}`;
+  const summary = opts.passphrase != null ? "Locked with a passphrase"
+    : hw === 1 && opts.recipients.length === 1 ? "Locked to a hardware key"
+    : `Locked to ${plural(opts.recipients.length, "key", "keys")}` + (hw ? " · includes a hardware key" : "");
   const label = src => src.text != null ? "Encrypting the text…" : sources.length > 1 ? `Encrypting ${src.name} · ${sources.indexOf(src) + 1} of ${sources.length}…` : `Encrypting ${src.name}…`;
   const work = beginWork("enc");
   const big = sources.reduce((a, s) => a + (s.size || 0), 0) >= BIG;
@@ -484,17 +487,25 @@ function encDone() {
   const title = R.items.length === 1 && R.items[0].isText ? "Text encrypted" : plural(R.items.length, "file", "files") + " encrypted";
   const heading = h("h1", { class: "h" }, title);
   const cards = R.items.map(card);
+  // Tyst never changes or deletes the file it encrypted. A typed message has no original to mention.
+  const files = R.items.filter(it => !it.isText);
+  const original = files.some(it => it.saved)
+    ? h("div", { class: "note", role: "status" }, icon("info", true), h("span", {}, files.length > 1
+      ? "The original files are still on your phone. Delete them if you don't need them."
+      : "The original file is still on your phone. Delete it if you don't need it."))
+    : null;
   if (R.fresh) { R.fresh = false; decodeIn([[heading, title], ...cards.map((cd, i) => [cd.querySelector(".n"), R.items[i].isText ? "Text message" : R.items[i].name])]); }
   return h("div", { class: "screen" }, appBar(many ? "Encrypted" : "Encrypted file", { close }),
     h("main", { class: "body" },
       h("div", { class: "done" }, h("div", { class: "ok" }, icon("check")),
         h("div", {}, heading, h("p", { class: "muted" }, R.summary))),
-      cards),
+      cards, original),
     bottom(h("button", { class: "btn", type: "button", onclick: close }, "Done")));
 }
 
 /* ---------- Decrypt ---------- */
-const LOCK_TEXT = { pass: "Locked with a passphrase", key: "Locked to a key", pq: "Locked to a post-quantum key", mixed: "Locked to keys · includes a classic key" };
+const LOCK_TEXT = { pass: "Locked with a passphrase", key: "Locked to a key", pq: "Locked to a post-quantum key", mixed: "Locked to keys · includes a classic key", hw: "Locked to a hardware key" };
+const HW_TEXT = "Tyst can't open it. Use the computer with the hardware key.";
 const keysFor = lock => S.keys.filter(k => lock === "mixed" || k.pq === (lock === "pq"));
 async function chooseDecFile(f) {
   const D = S.dec, w = wipes; D.err = "";
@@ -510,14 +521,16 @@ async function chooseDecFile(f) {
 function decHome() {
   const D = S.dec;
   const big = D.src === "file" && D.file && tooBig(D.file.size);
-  const ready = D.src === "file" ? !!(D.file && D.info) && !big : !!D.text.trim();
+  const hw = D.src === "file" && D.info === "hw";
+  const ready = D.src === "file" ? !!(D.file && D.info) && !big && !hw : !!D.text.trim();
   const go = h("button", { class: "btn fill", type: "button", disabled: !ready || null, onclick: decContinue }, "Continue");
   let content;
   if (D.src === "file") {
     content = D.file
-      ? readyBox("Ready to decrypt", "1 file", h("div", { class: "pad" },
-          fileRow(D.file.name, c.fmtBytes(D.file.size), () => { D.file = null; D.info = null; D.err = ""; render(); }, D.info ? "lock" : "warn"),
-          D.info ? h("span", { class: "tag" }, icon("check", true), LOCK_TEXT[D.info]) : null,
+      ? readyBox(hw ? "Can't decrypt here" : "Ready to decrypt", "1 file", h("div", { class: "pad" },
+          fileRow(D.file.name, c.fmtBytes(D.file.size), () => { D.file = null; D.info = null; D.err = ""; render(); }, D.info && !hw ? "lock" : "warn"),
+          hw ? h("span", { class: "tag warn" }, icon("key", true), LOCK_TEXT.hw) : D.info ? h("span", { class: "tag" }, icon("check", true), LOCK_TEXT[D.info]) : null,
+          hw ? h("p", { style: "margin:0" }, HW_TEXT) : null,
           h("p", { class: "err", role: "alert" }, big ? "This file is over 100 MB, so its decrypted version would be too large for Tyst to save. Decrypt it with age on a computer." : D.err)))
       : zone("Choose an .age file", N ? "Opens Android's file picker" : "Or drop it here", fs => chooseDecFile(asFile(fs[0])));
   } else {
@@ -539,6 +552,7 @@ async function decContinue() {
   if (D.src === "text") {
     try { const { lock, raw } = c.detectLock(new TextEncoder().encode(D.text.trim())); D.file = { name: "", size: raw.length, raw, fromText: true }; D.info = lock; }
     catch (e) { D.err = e.message || String(e); render(); return; }
+    if (D.info === "hw") { D.file = null; D.info = null; D.err = LOCK_TEXT.hw + ". " + HW_TEXT; render(); return; }
   }
   // Locked to a key? Try the keys made this session first: Tyst picks the key for you.
   if (D.info !== "pass") {

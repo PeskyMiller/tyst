@@ -129,8 +129,16 @@ locked to them should be re-encrypted to post-quantum keys. Tyst follows it:
 - New keys are post-quantum only; the "Most compatible" (classic) choice is gone.
 - Classic keys still work, so old files can be opened: adding one, encrypting to one, or opening a file
   locked to one shows a warning and suggests a post-quantum key or re-encrypting.
-- Hardware-key recipients (age1tag…) are refused for now. age 1.4.0 writes files for them in a new way,
-  because the old way lets files sent to the same person be linked, and the library Tyst uses
-  (age-encryption 0.3.1) still writes the old way.
+- Hardware-key recipients (age1tag…) were refused at first: age 1.4.0 writes files for them in a new way
+  (p256tagv2, mlkem768p256tagv2), because with the old way (p256tag, mlkem768p256tag) someone who tries
+  about 4 billion guesses can tell which files were sent to the same recipient, without learning who it
+  is or what's in them. The library Tyst uses (age-encryption 0.3.1) still writes the old way.
+- Since Tyst 1.1.0 they're accepted, written by the library in the old way. Writing the new way would have
+  meant encryption code of Tyst's own; a prototype did, and was dropped: every byte of encryption in Tyst
+  comes from a library. Hardware-key plugins open both ways (age-plugin-yubikey and age-plugin-se, as of
+  December 2026). Known limit: the linking above. It goes away when the library writes the new way.
+- Tyst checks a hardware key is well formed and on the curve when it's pasted (core.js, no encryption),
+  and never opens these files: their secret key stays in the hardware. CI checks the library's files
+  open with the official Go age library (web/test/interop.mjs, device test C6).
 - Passphrase files use scrypt, which age labels post-quantum; they aren't affected.
 - The device tests now check compatibility against age 1.4.0.

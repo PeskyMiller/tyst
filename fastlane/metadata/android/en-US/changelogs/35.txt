@@ -1,0 +1,1 @@
+Lock files to hardware keys (age1tag1…, age1tagpq1…), such as a YubiKey or a computer's security chip. After you save an encrypted file, Tyst reminds you the original is still on your phone.

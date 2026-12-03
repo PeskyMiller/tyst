@@ -4,6 +4,8 @@
 //	agego enc-pass PASSPHRASE IN OUT    agego dec-pass PASSPHRASE IN OUT
 //	agego enc-key  RECIPIENT  IN OUT    agego dec-key  IDENTITY   IN OUT
 //	agego keygen-pq | keygen-classic    (prints an identity and its recipient)
+//	agego keygen-tag classic|pq SEED    (prints a test hardware key's age1tag1… or age1tagpq1… recipient)
+//	agego dec-tag-classic|dec-tag-pq SEED IN OUT   (opens a file with that test hardware key)
 package main
 
 import (
@@ -31,8 +33,12 @@ func main() {
 		fmt.Println(id.Recipient().String())
 		return
 	}
+	if len(os.Args) == 4 && os.Args[1] == "keygen-tag" {
+		fmt.Println(newTagIdentity(os.Args[2], os.Args[3]).r.String())
+		return
+	}
 	if len(os.Args) != 5 {
-		fmt.Fprintln(os.Stderr, "usage: agego enc-pass|dec-pass|enc-key|dec-key ARG IN OUT")
+		fmt.Fprintln(os.Stderr, "usage: agego enc-pass|dec-pass|enc-key|dec-key|dec-tag-classic|dec-tag-pq ARG IN OUT")
 		os.Exit(2)
 	}
 	mode, arg, in, out := os.Args[1], os.Args[2], os.Args[3], os.Args[4]
@@ -59,10 +65,12 @@ func main() {
 		_, err = io.Copy(w, src)
 		check(err)
 		check(w.Close())
-	case "dec-pass", "dec-key":
+	case "dec-pass", "dec-key", "dec-tag-classic", "dec-tag-pq":
 		var id age.Identity
 		if mode == "dec-pass" {
 			id, err = age.NewScryptIdentity(arg)
+		} else if mode == "dec-tag-classic" || mode == "dec-tag-pq" {
+			id = newTagIdentity(mode[len("dec-tag-"):], arg)
 		} else {
 			ids, e := age.ParseIdentities(stringsReader(arg))
 			err = e

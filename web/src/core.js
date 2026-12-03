@@ -1,6 +1,8 @@
 // Everything that touches the age format. The encryption itself is done by the age-encryption
 // library; this file turns its errors into messages for people and reads file headers.
 import * as age from "age-encryption";
+import { bech32 } from "@scure/base";
+import { p256 } from "@noble/curves/nist.js";
 
 const ARMOR_BEGIN = "-----BEGIN AGE ENCRYPTED FILE-----";
 
@@ -13,20 +15,43 @@ export function parseIdentities(text) {
 // Anything else is refused, so a new kind can't slip past the mixing check below.
 const RECIPIENT_KINDS = [["age1pq1", true], ["age1", false]];
 
-// Checks one public key. Returns { key, pq } or { error } with a message for people.
+// Checks one public key. Returns { key, pq, hw } or { error } with a message for people.
+// hw: a hardware key (age1tag1… or age1tagpq1…), which Tyst can lock files to but never open.
 export function checkRecipient(input) {
   const r = (input || "").trim();
   // The easy slip: pasting the secret half where the public half belongs. Say so plainly.
   if (/^AGE-SECRET-KEY-/i.test(r)) return { secret: true, error: "That's a secret key. Never share it: anyone who has it can open your files. To use it yourself, go to Keys › I already have a key." };
   if (/^AGE-PLUGIN-/i.test(r)) return { error: "That's a plugin key, not a public key. Use the age1… public key." };
   if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
-  // Hardware keys: age 1.4 changed how files for them are written (the old way lets files sent to the
-  // same person be linked), and the library Tyst uses still writes the old way.
-  if (/^age1tag/i.test(r)) return { error: "Hardware-key recipients (age1tag…) aren't supported yet. Use an age1pq1… public key." };
+  // Hardware keys. The library writes files for them in the format age 1.3 introduced (p256tag,
+  // mlkem768p256tag). age 1.4 writes a newer one (…v2), because with the older one someone with a lot of
+  // computing power could tell which files were sent to the same person (not what's in them). Tyst
+  // uses the library as it is, rather than its own encryption code, and gets the newer format when
+  // the library does. Hardware-key plugins open both.
+  if (/^age1tag/i.test(r)) {
+    const t = parseTagRecipient(r), key = r.toLowerCase();   // the library wants lower case
+    if (!t) return { error: "That public key isn't valid. Check that you copied all of it." };
+    try { new age.Encrypter().addRecipient(key); } catch { return { error: "That public key isn't valid. Check that you copied all of it." }; }
+    return { key, pq: t.pq, hw: true };
+  }
   const kind = RECIPIENT_KINDS.find(([prefix]) => r.toLowerCase().startsWith(prefix));
   if (!kind) return { error: "That isn't a public key. Public keys start with age1." };
   try { new age.Encrypter().addRecipient(r); } catch { return { error: "That public key isn't valid. Check that you copied all of it." }; }
   return { key: r, pq: kind[1] };
+}
+
+// Reads an age1tag1… or age1tagpq1… key without encrypting anything: is it well formed, and is its
+// P-256 part a point on the curve? Returns { pq } or null. (The library only checks the length.)
+function parseTagRecipient(s) {
+  const lower = s.toLowerCase();
+  if (s !== lower && s !== s.toUpperCase()) return null;   // Bech32 is all one case
+  try {
+    const { prefix, words } = bech32.decode(lower, false), bytes = bech32.fromWords(words);
+    if (prefix === "age1tag" && bytes.length === 33) { p256.Point.fromBytes(bytes); return { pq: false }; }
+    // ML-KEM-768 public key (1184 bytes), then an uncompressed P-256 point (65 bytes).
+    if (prefix === "age1tagpq" && bytes.length === 1249) { p256.Point.fromBytes(bytes.subarray(1184)); return { pq: true }; }
+  } catch { /* not Bech32, or not a point on the curve */ }
+  return null;
 }
 
 // Big files are fed to the library in 1 MB pieces, so onProgress(done, total) can say how far it is.
@@ -89,15 +114,18 @@ export function stanzaTypes(raw) {
 }
 
 // Stanza types of classic (not post-quantum) keys. A file locked to any of these is only as strong as that key.
-const CLASSIC_STANZAS = ["X25519", "p256tag", "piv-p256", "ssh-ed25519", "ssh-rsa"];
+const CLASSIC_STANZAS = ["X25519", "p256tag", "p256tagv2", "piv-p256", "ssh-ed25519", "ssh-rsa"];
 const isPQStanza = t => /mlkem/i.test(t);
+// Hardware keys (YubiKeys, a computer's security chip): their secret key never leaves the device.
+const HARDWARE_STANZAS = ["p256tag", "p256tagv2", "mlkem768p256tag", "mlkem768p256tagv2", "piv-p256"];
 
-// How a file is locked: "pass", "pq" (only post-quantum keys), "mixed" (post-quantum and classic keys)
-// or "key" (classic keys). Also returns the binary file.
+// How a file is locked: "pass", "hw" (only hardware keys, so Tyst can't open it), "pq" (only post-quantum
+// keys), "mixed" (post-quantum and classic keys) or "key" (classic keys). Also returns the binary file.
 export function detectLock(input) {
   const raw = toBinary(input);
   const types = stanzaTypes(raw);
   if (types.includes("scrypt")) return { lock: "pass", raw };
+  if (types.length && types.every(t => HARDWARE_STANZAS.includes(t))) return { lock: "hw", raw };
   const pq = types.some(isPQStanza), classic = types.some(t => CLASSIC_STANZAS.includes(t));
   return { lock: pq && classic ? "mixed" : pq ? "pq" : "key", raw };
 }
@@ -122,6 +150,7 @@ export async function decryptAny(input, opts, onProgress) {
   if (types.includes("scrypt") && !opts.passphrase) throw new Error("This file is locked with a passphrase, not a key. Enter the passphrase.");
   if (types.includes("scrypt") && scryptLogN(raw) > MAX_SCRYPT_LOG_N) throw new Error("This file's passphrase protection needs more memory than a phone can spare. Open it with age on a computer.");
   if (types.length && !types.includes("scrypt") && !ids.length) throw new Error("This file is locked to a key, not a passphrase. Paste the secret key.");
+  if (types.length && types.every(t => HARDWARE_STANZAS.includes(t))) throw new Error("This file is locked to a hardware key. Tyst can't open it. Use the computer with the hardware key.");
   const d = new age.Decrypter();
   if (opts.passphrase) d.addPassphrase(opts.passphrase);
   for (const id of ids) {

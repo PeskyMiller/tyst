@@ -20,6 +20,6 @@ Files work both ways with age on a computer: age -d opens Tyst's files, and Tyst
 <li>Post-quantum by default, following age 1.4.</li>
 </ul>
 
-Files up to 100 MB. Hardware-key recipients, SSH keys and age plugins aren't supported.
+Files up to 100 MB. Tyst can lock files to hardware keys (age1tag1…, age1tagpq1…) but not open them. SSH keys and age plugins aren't supported.
 
 Tyst is free software under the GPL-3.0-or-later. It is an independent project and is not affiliated with the age project.
