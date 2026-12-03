@@ -1,0 +1,1 @@
+No changes to the app. Builds no longer record which Git commit they came from, so anyone can rebuild Tyst and get exactly the same file.
