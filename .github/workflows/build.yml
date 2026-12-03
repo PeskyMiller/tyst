@@ -68,6 +68,13 @@ jobs:
               exit 1
             fi
           done
+          # The release build must depend on the code only, not on how it was checked out (see build.gradle.kts).
+          for APK in "${RELEASE[@]}"; do
+            if unzip -l "$APK" | grep -q "version-control-info"; then
+              echo "::error::$APK records the Git commit, so rebuilds from another checkout won't match."
+              exit 1
+            fi
+          done
           # Debugging can also be switched on in code, whatever the build says.
           if grep -rn "setWebContentsDebuggingEnabled" app/src; then
             echo "::error::The app's code turns on WebView debugging."

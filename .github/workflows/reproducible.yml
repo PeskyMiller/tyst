@@ -66,5 +66,21 @@ jobs:
             echo "::error::The rebuild of $VERSION differs from the signed release."
             unzip -o -q "$UNSIGNED" -d rebuilt && unzip -o -q "published/tyst-$VERSION.apk" -d released
             diff -rq rebuilt released | grep -v "META-INF" || true
+            echo "--- Files in META-INF that differ (signature files aside):"
+            for f in $(cd rebuilt && find META-INF -type f); do
+              cmp -s "rebuilt/$f" "released/$f" || { echo "DIFFERS: $f"; diff "rebuilt/$f" "released/$f" || true; }
+            done
+            echo "--- Zip entries that differ (method, sizes, CRC, extra, attributes):"
+            python3 - "$UNSIGNED" "published/tyst-$VERSION.apk" <<'PYZ' || true
+          import sys, zipfile
+          rows = [{i.filename: (i.compress_type, i.file_size, i.compress_size, hex(i.CRC), len(i.extra), i.external_attr, i.header_offset)
+                   for i in zipfile.ZipFile(p).infolist()} for p in sys.argv[1:]]
+          a, b = rows
+          for name in a:
+              if name not in b: print("only in the rebuild:", name)
+              elif a[name] != b[name]: print("DIFFERS:", name, "rebuild", a[name], "release", b[name])
+          for name in b:
+              if name not in a and not name.startswith("META-INF/TYST."): print("only in the release:", name)
+          PYZ
             exit 1
           fi

@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.peskymiller.tyst"
         minSdk = 26          // Android 8.0 and newer
         targetSdk = 36
-        versionCode = 35      // must go up by one for every release
-        versionName = "1.1.0"
+        versionCode = 36      // must go up by one for every release
+        versionName = "1.1.1"
     }
 
     buildTypes {
@@ -19,6 +19,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Don't record the Git commit in the app (META-INF/version-control-info.textproto). How the code
+            // was checked out (a merge, a tag, a branch) changed it while the code stayed the same, so a
+            // rebuild of 1.1.0 didn't match byte for byte. Without it, the app depends on the code only.
+            vcsInfo.include = false
         }
     }
 
