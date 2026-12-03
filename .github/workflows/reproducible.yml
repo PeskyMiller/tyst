@@ -66,5 +66,24 @@ jobs:
             echo "::error::The rebuild of $VERSION differs from the signed release."
             unzip -o -q "$UNSIGNED" -d rebuilt && unzip -o -q "published/tyst-$VERSION.apk" -d released
             diff -rq rebuilt released | grep -v "META-INF" || true
+            echo "--- META-INF files in both (signature files aside):"
+            for f in rebuilt/META-INF/*.textproto rebuilt/META-INF/com/android/build/gradle/*; do
+              [ -f "$f" ] && { cmp -s "$f" "released/${f#rebuilt/}" && echo "same: ${f#rebuilt/}" || { echo "DIFFERS: ${f#rebuilt/}"; diff "$f" "released/${f#rebuilt/}"; }; }
+            done
+            echo "--- Zip entries that differ (method, sizes, CRC, extra, attributes):"
+            python3 - "$UNSIGNED" "published/tyst-$VERSION.apk" <<'PYZ'
+          import sys, zipfile
+          rows = []
+          for path in sys.argv[1:]:
+              z = zipfile.ZipFile(path)
+              rows.append({i.filename: (i.compress_type, i.file_size, i.compress_size, hex(i.CRC), len(i.extra), i.external_attr, i.create_system, i.header_offset) for i in z.infolist()})
+              print(path, [i.filename for i in z.infolist()])
+          a, b = rows
+          for name in a:
+              if name not in b: print("only rebuilt:", name)
+              elif a[name] != b[name]: print("DIFF", name, "rebuilt", a[name], "released", b[name])
+          for name in b:
+              if name not in a: print("only released:", name)
+          PYZ
             exit 1
           fi
