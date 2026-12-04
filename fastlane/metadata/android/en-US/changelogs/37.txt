@@ -1,0 +1,1 @@
+Calmer screens: buttons show their own result (Saved, Copied), problems stay next to what caused them, and the few remaining messages appear under the top bar and go when you change screens. Shorter text throughout.

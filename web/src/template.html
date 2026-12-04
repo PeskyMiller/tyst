@@ -191,8 +191,9 @@ body.typing .nav{display:none}
 .btn.fill.danger{background:var(--red);border-color:var(--red);color:#1a0201;box-shadow:none}
 .notice{align-items:flex-start;border-color:var(--line);color:var(--ink)}
 .notice svg{color:var(--hi)}
-#snack{position:fixed;left:16px;right:16px;z-index:50;bottom:96px;display:flex;visibility:hidden;opacity:0;transform:translateY(12px);transition:opacity .25s,transform .3s var(--ease),visibility 0s .3s,bottom .3s var(--ease);align-items:center;gap:8px;min-height:48px;padding:10px 14px;border:1px solid var(--hi);border-radius:4px;background:var(--panel2);color:var(--hi);box-shadow:var(--glow);font-size:14px}
-#snack.show{visibility:visible;opacity:1;transform:none;transition:opacity .25s,transform .3s var(--ease),bottom .3s var(--ease)}
+#snack{position:fixed;left:0;right:0;top:60px;z-index:50;display:flex;visibility:hidden;opacity:0;transform:translateY(-4px);transition:opacity .2s,transform .25s var(--ease),visibility 0s .25s;align-items:center;gap:8px;min-height:44px;padding:10px 16px;border-bottom:1px solid var(--hair);background:var(--panel2);color:var(--ink);font-size:14px}
+#snack.show{visibility:visible;opacity:1;transform:none;transition:opacity .2s,transform .25s var(--ease)}
+.btn.bad{color:var(--red);border-color:var(--red)}
 details.lic{border:1px solid var(--hair);border-radius:4px;background:var(--panel)}
 details.lic summary{min-height:52px;display:flex;flex-direction:column;justify-content:center;padding:8px 14px;cursor:pointer;color:var(--hi)}
 details.lic summary span{font-size:13px;color:var(--mute)}

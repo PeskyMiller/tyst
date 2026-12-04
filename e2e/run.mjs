@@ -189,10 +189,10 @@ await run("F7", [33, 15], "An 80 MB shared video arrives and encrypts, with a co
 await run("F8", [35], "A shared file over 100 MB is refused with a message", async () => {
   await start();
   await shareIn([U.huge], "application/octet-stream"); await attach(); await sleep(1500);
-  const snack = await text("#snack");
+  const notice = await text(L + ".notice");   // a problem stays on screen until dismissed
   const rows = await pg().locator(L + ".list .row").count();
   await shot("F8");
-  expect(/too large|over 100 MB/.test(snack || ""), `message: ${snack}`);
+  expect(/too large|over 100 MB/.test(notice || ""), `message: ${notice}`);
   expect(rows === 0, `rows: ${rows}`);
 });
 
@@ -279,9 +279,27 @@ await run("K1", [18], "Removing a key clears its public key from the clipboard",
   await click(L + ".bottom .btn.fill");
   await click(L + ".seg button:has-text('Public key')");
   await click(L + ".chip:has-text('Paste a key')");
-  const snack = await text("#snack"), rows = await pg().locator(L + ".list .row").count();
-  expect(rows === 0, `a key was added (${snack})`);
-  return snack;
+  const msg = await text(L + ".err"), rows = await pg().locator(L + ".list .row").count();
+  expect(rows === 0, `a key was added (${msg})`);
+  return msg;
+});
+
+await run("T1", [], "Messages: Copy says Copied on the button; the status line goes when you change screens", async () => {
+  await start(); await tab("Keys");
+  await click(L + ".bottom .btn.fill"); await click(".sheet .btn.fill");
+  await pg().waitForSelector(L + ".card", { timeout: 30_000 }); await sleep(800);
+  await click(L + ".card .kh");
+  const copy = pg().locator(L + ".card.open .btn:has-text('Copy'):not(:has-text('password'))").first();
+  await copy.click(); await sleep(300);
+  const label = (await copy.innerText()).trim();
+  await click(L + ".card.open .ib[aria-label^='More options']");
+  await click(".sheet .menu button:has-text('Remove key')");
+  await click(".sheet .btn.fill.danger"); await sleep(600);
+  const shown = await text("#snack.show");
+  await tab("Encrypt"); await sleep(600);
+  const after = await text("#snack.show");
+  expect(label === "Copied" && /Key removed/.test(shown || "") && !after, `button: ${label}; status line: ${shown}; after changing tab: ${after}`);
+  return shown;
 });
 
 // ---------- more keys, with the real clipboard ----------
