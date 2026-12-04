@@ -102,9 +102,11 @@ function saveFile(filename, data) {
 const canShare = !!(N && N.share);
 function shareFile(filename, data) {
   const bytes = asBytes(data);
-  if (bytes.length > MAX_BYTES) { snack("Too large to share (over 100 MB). Save it instead."); return false; }
+  if (bytes.length > MAX_BYTES) return "big";
   try { return !!N.share(filename, toBase64(bytes)); } catch { return false; }
 }
+const TOO_BIG_TO_SHARE = "Too large to share (over 100 MB). Save it instead.";
+const EMPTY_CLIP = "The clipboard is empty. Copy the text first, then tap Paste.";
 function shareText(text) { try { return !!N.shareText(text); } catch { return false; } }
 async function copyText(text, sensitive = false) {
   if (N) { try { return !!N.copy(text, !!sensitive); } catch { return false; } }
@@ -147,18 +149,32 @@ const Crypto = (() => {
   return { encrypt: (d, o, p) => call("encrypt", p, d, o), decrypt: (b, o, p) => call("decrypt", p, b, o), newKey: pq => call("newKey", null, pq), reset };
 })();
 
-/* ---------- snackbar ---------- */
+/* ---------- status line ---------- */
+// Rare now: a button shows its own result ("Saved", "Copied"), and a problem shows next to what
+// caused it. What's left is a short line under the top bar, away from the main button, gone on the next screen.
 let snackTimer;
-// Notifications sit just above whatever is at the bottom of the screen (buttons, tabs), however tall it is.
 function placeSnack() {
   const cur = document.querySelector("#app .screen:not(.leave)");
-  const below = cur ? [...cur.querySelectorAll(":scope > .bottom, :scope > .nav")].reduce((a, e) => a + e.offsetHeight, 0) : 0;
-  $("#snack").style.bottom = (below + 12) + "px";
+  const bar = cur && cur.querySelector(":scope > .bar, :scope > header");
+  $("#snack").style.top = (bar ? bar.getBoundingClientRect().bottom : 0) + "px";
 }
+function hideSnack() { clearTimeout(snackTimer); $("#snack").classList.remove("show"); }
 function snack(msg) {
   const el = $("#snack"); el.textContent = msg; el.classList.add("show"); placeSnack();
-  // Long enough to read: about 70 ms a character, between 3 and 8 seconds.
-  clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), Math.min(8000, Math.max(3000, msg.length * 70)));
+  // Long enough to read: about 70 ms a character, between 3 and 6 seconds.
+  clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), Math.min(6000, Math.max(3000, msg.length * 70)));
+}
+// A Copy button says what happened ("Copied", "Couldn't copy") for two seconds, instead of a message
+// elsewhere. Kept in the app's state, so a redraw (Android's own clipboard pop-up can cause one) keeps it.
+const flashes = new Map();
+function copyBtn(id, action, cls = "btn") {
+  const f = flashes.get(id);
+  return h("button", { class: cls + (f && !f.ok ? " bad" : ""), type: "button", onclick: async () => {
+    const ok = !!(await action());
+    const was = flashes.get(id); if (was) clearTimeout(was.timer);
+    flashes.set(id, { ok, timer: setTimeout(() => { flashes.delete(id); render(); }, 2000) });
+    render();
+  } }, icon(f ? (f.ok ? "check" : "close") : "copy", true), f ? (f.ok ? "Copied" : "Couldn't copy") : "Copy");
 }
 
 /* ---------- animations ---------- */
@@ -282,7 +298,7 @@ function forget(items) {
   for (const it of items) { if (it.image) URL.revokeObjectURL(it.image); if (it.bytes) it.bytes.fill(0); it.bytes = new Uint8Array(0); it.text = null; it.armored = null; }
 }
 function clearHistory(kind) {
-  forget(S.hist[kind]); S.hist[kind] = []; render(); snack("Cleared");
+  forget(S.hist[kind]); S.hist[kind] = []; render();
 }
 function openHistory(kind, it) {
   if (kind === "enc") { S.enc.result = { items: [it], summary: it.lockedWith }; S.enc.screen = "done"; }
@@ -309,6 +325,9 @@ function busyStart(btn, plain, status, onCancel, now) {
       Busy.raf = requestAnimationFrame(tick);
     }
   }
+  // Work that can't be cancelled (making or adding a key, under a second) gets no status line: even
+  // empty, it would add a gap and make a sheet jump.
+  if (!onCancel) return;
   const say = h("span", {}, status);
   const line = h("div", { class: "busyline", role: "status" }, say, h("button", { class: "btn", type: "button", onclick: onCancel }, "Cancel"));
   if (btn) btn.after(line);
@@ -323,7 +342,7 @@ function busyStop() {
 }
 function beginWork(kind) {
   const work = { kind, cancel: false };
-  work.onCancel = () => { if (work.cancel) return; work.cancel = true; S.work = null; busyStop(); render(); snack("Cancelled"); };
+  work.onCancel = () => { if (work.cancel) return; work.cancel = true; S.work = null; busyStop(); render(); };
   S.work = work; syncBack();
   return work;
 }
@@ -361,21 +380,19 @@ function encLock() {
   const what = E.src === "file" ? plural(E.files.length, "file", "files") : "text";
   const err = h("p", { class: "err", role: "alert" }, E.err);
   let hint;
-  const updateHint = () => { const x = c.passHint(E.pass, E.generated); hint.textContent = x.text; hint.className = "support " + x.level; };
+  // How strong the passphrase is. Empty field: nothing to say (the warning below covers forgetting it).
+  const updateHint = () => { const x = E.pass ? c.passHint(E.pass, E.generated) : { text: "", level: "none" }; hint.textContent = x.text; hint.className = "support " + x.level; hint.hidden = !x.text; };
   let body;
   if (E.method === "pass") {
     hint = h("div", { class: "support" });
-    const field = passField("pass", E.pass, E.show, v => { E.pass = v; E.generated = false; updateHint(); }, () => { E.show = !E.show; render(); $("#pass").focus(); });
+    const copyPass = copyBtn("pass", () => copyText(E.pass, true)); copyPass.disabled = !E.pass;
+    const field = passField("pass", E.pass, E.show, v => { E.pass = v; E.generated = false; copyPass.disabled = !v; updateHint(); }, () => { E.show = !E.show; render(); $("#pass").focus(); });
     body = [field, hint,
       h("div", { class: "btns" },
         h("button", { class: "btn tonal", type: "button", onclick: () => {
           E.pass = c.suggestPassphrase(); E.generated = true; E.show = true; render(); scramble($("#pass"), E.pass);
-        } }, icon("dice", true), "Generate"),
-        h("button", { class: "btn", type: "button", onclick: async () => {
-          if (!E.pass) { snack("Nothing to copy yet"); return; }
-          snack((await copyText(E.pass, true)) ? "Passphrase copied" : "Copying is blocked here");
-        } }, icon("copy", true), "Copy")),
-      h("div", { class: "note" }, icon("info", true), h("span", {}, "There's no way to recover a forgotten passphrase. Save it in your password manager before you continue."))];
+        } }, icon("dice", true), "Generate"), copyPass),
+      h("p", { class: "support warn" }, "Save it in your password manager. A forgotten passphrase can't be recovered.")];
     updateHint();
   } else {
     const has = key => E.recips.some(r => r.key === key);
@@ -396,7 +413,7 @@ function encLock() {
         : h("p", { class: "muted" }, "No keys added yet."),
       h("div", { class: "chips" },
         h("button", { class: "chip", type: "button", onclick: async () => {
-          const t = (await pasteText()).trim(); if (!t) { snack("The clipboard is empty"); return; }
+          const t = (await pasteText()).trim(); if (!t) { E.err = "The clipboard is empty. Copy a public key first, then tap Paste."; render(); return; }
           const lines = t.split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith("#"));
           for (const line of lines) addKey(line, null);
         } }, icon("paste", true), "Paste a key"),
@@ -470,19 +487,20 @@ function encDone() {
   const close = () => { S.enc.screen = "home"; render(); };
   const card = it => {
     const saveBtn = h("button", { class: "btn " + (it.saved ? "tonal" : "fill"), type: "button", onclick: async () => {
-      if (await saveFile(it.name, it.bytes)) { it.saved = true; snack("Saved " + it.name); render(); } else snack("Not saved");
+      if (await saveFile(it.name, it.bytes)) { it.saved = true; it.err = ""; render(); }
     } }, icon(it.saved ? "check" : "save", true), it.saved ? "Saved" : "Save");
     const copyArmor = h("button", { class: "btn " + (it.copied ? "tonal" : "fill"), type: "button", onclick: async () => {
-      if (await copyText(it.armored)) { it.copied = true; snack("Copied as text"); render(); } else snack("Copying is blocked here");
+      if (await copyText(it.armored)) { it.copied = true; it.err = ""; render(); } else { it.err = "Copying is blocked here."; render(); }
     } }, icon(it.copied ? "check" : "copy", true), it.copied ? "Copied" : "Copy as text");
     return h("div", { class: "card" }, h("div", { class: "pad" },
       h("div", { class: "row", style: "min-height:0;padding:0" }, h("div", { class: "av" }, icon(it.isText ? "text" : "lock")),
-        h("div", { class: "rt" }, h("div", { class: "n" }, it.isText ? "Text message" : it.name), h("div", { class: "d" }, it.isText ? "Ready to paste into a message" : c.fmtBytes(it.bytes.length) + (it.saved ? " · saved" : "")))),
+        h("div", { class: "rt" }, h("div", { class: "n" }, it.isText ? "Text message" : it.name), h("div", { class: "d" }, it.isText ? "Ready to paste into a message" + (it.saved ? " · saved as file" : "") : c.fmtBytes(it.bytes.length) + (it.saved ? " · saved" : "") + (it.copied ? " · copied as text" : "")))),
       h("div", { class: "btns" },
         it.isText ? copyArmor : saveBtn,
-        canShare ? h("button", { class: "btn", type: "button", onclick: () => { it.isText ? shareText(it.armored) : shareFile(it.name, it.bytes); } }, icon("share", true), "Share") : null,
+        canShare ? h("button", { class: "btn", type: "button", onclick: () => { if ((it.isText ? shareText(it.armored) : shareFile(it.name, it.bytes)) === "big") { it.err = TOO_BIG_TO_SHARE; render(); } } }, icon("share", true), "Share") : null,
         h("span", { style: "flex:1" }),
-        h("button", { class: "ib", type: "button", "aria-label": "More options for " + it.name, onclick: () => { S.sheet = { kind: "encopts", it }; render(); } }, icon("more")))));
+        h("button", { class: "ib", type: "button", "aria-label": "More options for " + it.name, onclick: () => { S.sheet = { kind: "encopts", it }; render(); } }, icon("more"))),
+      it.err ? h("p", { class: "err", role: "alert", style: "margin:0" }, it.err) : null));
   };
   const title = R.items.length === 1 && R.items[0].isText ? "Text encrypted" : plural(R.items.length, "file", "files") + " encrypted";
   const heading = h("h1", { class: "h" }, title);
@@ -536,7 +554,7 @@ function decHome() {
   } else {
     content = [clearable(h("textarea", { id: "dectext", "aria-label": "Encrypted text", placeholder: "-----BEGIN AGE ENCRYPTED FILE-----", value: D.text, spellcheck: "false", autocapitalize: "off", autocorrect: "off",
       oninput: e => { clearNotice(); D.text = e.target.value; go.disabled = !D.text.trim(); } }), () => { D.text = ""; D.err = ""; render(); }),
-      h("div", { class: "chips" }, h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.text = t; render(); } else snack("The clipboard is empty"); } }, icon("paste", true), "Paste")),
+      h("div", { class: "chips" }, h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.text = t; D.err = ""; } else D.err = EMPTY_CLIP; render(); } }, icon("paste", true), "Paste")),
       h("p", { class: "err", role: "alert" }, D.err)];
   }
   return h("div", { class: "screen" }, brandBar(aboutBtn()),
@@ -577,7 +595,7 @@ function decUnlock() {
         : "This file is locked to a key. Its secret key starts with AGE-SECRET-KEY-1."),
       h("textarea", { id: "ids", "aria-label": "Secret key", placeholder: D.info === "pq" ? "AGE-SECRET-KEY-PQ-1…" : "AGE-SECRET-KEY-1…", value: D.ids, spellcheck: "false", autocapitalize: "off", autocorrect: "off", oninput: e => { D.ids = e.target.value; } }),
       h("div", { class: "chips" },
-        h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.ids = t; render(); } else snack("The clipboard is empty"); } }, icon("paste", true), "Paste"),
+        h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.ids = t; D.err = ""; } else D.err = EMPTY_CLIP; render(); } }, icon("paste", true), "Paste"),
         kind.map(k => h("button", { class: "chip", type: "button", onclick: () => { D.ids = k.id; render(); } }, icon("key", true), k.name))),
       h("p", { class: "muted" }, "You can paste a whole key file too.")];
   }
@@ -643,12 +661,13 @@ function decDone() {
       h("div", { class: "rt" }, nameEl, h("div", { class: "d" }, c.fmtBytes(it.bytes.length) + (it.saved ? " · saved" : ""))),
       h("div", { class: "btns" },
         h("button", { class: "btn " + (it.saved ? "tonal" : "fill"), type: "button", onclick: async () => {
-          if (await saveFile(it.name, it.bytes)) { it.saved = true; snack("Saved " + it.name); render(); } else snack("Not saved");
+          if (await saveFile(it.name, it.bytes)) { it.saved = true; it.err = ""; render(); }
         } }, icon(it.saved ? "check" : "save", true), it.saved ? "Saved" : "Save"),
-        canShare ? h("button", { class: "btn", type: "button", onclick: () => shareFile(it.name, it.bytes) }, icon("share", true), "Share") : null,
-        it.text != null ? h("button", { class: "btn", type: "button", onclick: async () => snack((await copyText(it.text, true)) ? "Copied" : "Copying is blocked here") }, icon("copy", true), "Copy") : null,
+        canShare ? h("button", { class: "btn", type: "button", onclick: () => { if (shareFile(it.name, it.bytes) === "big") { it.err = TOO_BIG_TO_SHARE; render(); } } }, icon("share", true), "Share") : null,
+        it.text != null ? copyBtn("decrypted", () => copyText(it.text, true)) : null,
         viewable && !hidden ? h("button", { class: "btn", type: "button", onclick: () => { S.dec.reveal = false; render(); } }, icon("eyeOff", true), "Hide") : null),
-      h("div", { class: "note" }, icon("info", true), h("span", {}, "Nothing is kept. Tyst wipes this when the phone locks, after a minute away from Tyst, or when you close it. Clear on the Decrypt screen wipes it right away."))),
+      it.err ? h("p", { class: "err", role: "alert", style: "margin:0" }, it.err) : null,
+      h("p", { class: "muted", style: "margin:0" }, "Wiped when the phone locks or you leave Tyst.")),
     bottom(h("button", { class: "btn", type: "button", onclick: close }, "Done")));
 }
 
@@ -660,10 +679,10 @@ function keyIntro(asHelp) {
     h("main", { class: "body" }, asHelp ? null : noticeBar(),
       h("h1", { class: "h" }, "Let people send you encrypted files"),
       h("ol", { class: "ol" },
-        h("li", {}, h("span", { class: "num" }, "1"), h("span", {}, h("b", {}, "Make your key"), h("span", {}, "It comes in two halves: a public key, like an open padlock, and a secret key that opens it."))),
-        h("li", {}, h("span", { class: "num" }, "2"), h("span", {}, h("b", {}, "Share the public key"), h("span", {}, "Send it to anyone who wants to send you a file. It can only lock, never unlock, so it's safe to share."))),
-        h("li", {}, h("span", { class: "num" }, "3"), h("span", {}, h("b", {}, "Open what they send"), h("span", {}, "Open their .age file in Decrypt. Your secret key unlocks it, and only yours can.")))),
-      h("div", { class: "note" }, icon("info", true), h("span", {}, "Only locking your own files? You don't need a key. Use a passphrase in Encrypt."))),
+        h("li", {}, h("span", { class: "num" }, "1"), h("span", {}, h("b", {}, "Make your key"), h("span", {}, "A public half to share, a secret half to keep."))),
+        h("li", {}, h("span", { class: "num" }, "2"), h("span", {}, h("b", {}, "Share the public key"), h("span", {}, "It can only lock files for you, so it's safe to send."))),
+        h("li", {}, h("span", { class: "num" }, "3"), h("span", {}, h("b", {}, "Open what they send"), h("span", {}, "Open their .age file in Decrypt. Tyst picks your key.")))),
+      h("p", { class: "muted" }, "Only locking your own files? Use a passphrase instead.")),
     asHelp ? null : bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "Make my key"),
       haveKeyBtn()),
     asHelp ? null : nav());
@@ -674,7 +693,8 @@ function keyCard(k) {
   const fresh = k.fresh; k.fresh = false;
   const backup = async how => {
     const ok = how === "copy" ? await copyText(k.id, true) : await saveFile((k.name || "key").replace(/[^\w.-]+/g, "-").toLowerCase() + ".txt", c.keyFile(k, k.created));
-    if (ok) { k.backedUp = true; snack(how === "copy" ? "Secret key copied. Paste it into your password manager." : "Key file saved. Keep it out of folders that sync to the cloud."); render(); } else snack(how === "copy" ? "Copying is blocked here" : "Not saved");
+    if (ok) { k.backedUp = true; k.backupNote = how === "copy" ? "Copied. Paste it into your password manager." : "Saved. Keep the file out of folders that sync to the cloud."; render(); }
+    else if (how === "copy") { k.backupNote = "Copying is blocked here."; render(); }
   };
   const card = h("div", { class: "card" + (k.open ? " open" : "") });
   const toggle = () => { k.open = !k.open; card.classList.toggle("open", k.open); head.setAttribute("aria-expanded", String(k.open)); };
@@ -688,20 +708,21 @@ function keyCard(k) {
   card.append(head, h("div", { class: "acc" }, h("div", {},
     h("div", { class: "pad", style: "padding-top:4px" },
       k.pq ? null : h("p", { class: "support warn", style: "margin:0 0 8px" }, "Classic key: not safe against future quantum computers. Make a new key, and re-encrypt files locked to this one with it."),
-      h("div", { class: "btns" }, icon("unlock"), h("b", { style: "color:var(--hi)" }, "Public key"), h("span", { class: "tag" }, "Safe to share")),
-      h("p", { class: "muted", style: "color:var(--ink)" }, "Give this to people who want to send you files. It can lock files for you, but can't open anything."),
+      h("div", { class: "btns" }, icon("unlock"), h("b", { style: "color:var(--hi)" }, "Public key"), h("span", { class: "muted" }, "· share freely")),
       pubEl,
       h("div", { class: "btns" },
         canShare ? h("button", { class: "btn fill", type: "button", onclick: () => shareText(k.pub) }, icon("share", true), "Share") : null,
-        h("button", { class: "btn" + (canShare ? "" : " fill"), type: "button", onclick: async () => snack((await copyText(k.pub)) ? "Public key copied" : "Copying is blocked here") }, icon("copy", true), "Copy"))),
-    h("div", { class: "div" }),
-    h("div", { class: "pad" },
-      h("div", { class: "btns" }, icon("key"), h("b", { style: "color:var(--red)" }, "Secret key"), h("span", { class: "tag sec" }, "Never share")),
-      h("p", { class: "muted", style: "color:var(--ink)" }, "Opens files locked to this key. Tyst forgets it when the phone locks or after a minute away, so back it up to open files later."),
+        copyBtn("pub:" + k.pub, () => copyText(k.pub), "btn" + (canShare ? "" : " fill")))),
+    // The secret half gets a box of its own, in red, so it never looks like the half you hand out.
+    h("section", { class: "secret", "aria-label": "Secret key" },
+      h("div", { class: "btns" }, icon("lock"), h("b", {}, "Secret key"), h("span", {}, "· keep private")),
+      h("p", { style: "margin:0" }, "Anyone who has it can open your files. Keep it only in your password manager."),
       k.showSecret ? h("div", { class: "mono sec" }, k.id) : null,
-      k.backedUp ? h("span", { class: "tag" }, icon("check", true), "Backed up") : h("span", { class: "tag warn" }, icon("warn", true), "Not backed up yet"),
+      k.backedUp ? h("span", { class: "tag" }, icon("check", true), "Backed up")
+        : h("div", { class: "btns" }, h("span", { class: "tag warn" }, icon("warn", true), "Not backed up yet"), h("span", { class: "support warn" }, "Tyst forgets it when the phone locks.")),
+      k.backupNote ? h("p", { class: /blocked/.test(k.backupNote) ? "err" : "support", role: "status", style: "margin:0" }, k.backupNote) : null,
       h("div", { class: "btns" },
-        h("button", { class: "btn tonal", type: "button", onclick: () => backup("copy") }, "Copy to password manager"),
+        h("button", { class: "btn", type: "button", onclick: () => backup("copy") }, "Copy to password manager"),
         h("button", { class: "btn", type: "button", onclick: () => backup("file") }, "Save as file"),
         h("span", { style: "flex:1" }),
         h("button", { class: "ib", type: "button", "aria-label": "More options for " + k.name, onclick: () => { S.sheet = { kind: "keyopts", k }; render(); } }, icon("more")))))));
@@ -712,7 +733,7 @@ function keysScreen() {
   const help = h("button", { class: "ib", type: "button", "aria-label": "How keys work", onclick: () => { S.overlay = "keyhelp"; render(); } }, icon("help"));
   return h("div", { class: "screen" }, appBar("Your keys", { action: help }),
     h("main", { class: "body" }, noticeBar(), S.keys.map(keyCard),
-      h("p", { class: "muted" }, (S.keys.length > 1 ? "Tap a key to open or close it. " : "") + "When you decrypt a file locked to one of these keys, Tyst picks the key for you.")),
+      S.keys.length > 1 ? h("p", { class: "muted" }, "Tap a key to open or close it.") : null),
     bottom(h("button", { class: "btn fill", type: "button", onclick: () => { S.sheet = { kind: "newkey" }; render(); } }, "New key"), haveKeyBtn()),
     nav());
 }
@@ -725,7 +746,7 @@ function placeKey(k, name, extra) {
 // The button decodes while the work runs, as Encrypt and Decrypt do, for at least MIN_WORK.
 async function whileWorking(btn, plain, work) {
   const label = btn.textContent;
-  busyStart(btn, plain, plain, () => {});
+  busyStart(btn, plain, plain, null);
   const t0 = performance.now();
   try { return await work(); }
   finally {
@@ -764,7 +785,7 @@ function sheet() {
       h("p", { class: "lead", style: "margin:0" }, "Paste the secret key from your password manager. Tyst works out its public key, and forgets both when it wipes, like any key."),
       field(),
       h("div", { class: "chips" }, h("button", { class: "chip", type: "button", onclick: async () => {
-        const t = await pasteText(); if (!t) { snack("The clipboard is empty"); return; }
+        const t = await pasteText(); if (!t) { err.textContent = EMPTY_CLIP; return; }
         secret = t; err.textContent = ""; const f = field(); $("#addsecret").closest(".field").replaceWith(f);
       } }, icon("paste", true), "Paste")),
       h("div", {}, h("div", { class: "field" }, h("label", { for: "addname" }, "Name"), name), h("div", { class: "support" }, "Only shown in Tyst, to tell your keys apart.")),
@@ -808,8 +829,8 @@ function sheet() {
   } else if (s.kind === "encopts") {
     const it = s.it;
     content = [h("h2", { class: "h" }, it.isText ? "Text message" : it.name), h("div", { class: "menu" },
-      !it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; render(); if (await copyText(it.armored)) { it.copied = true; snack("Copied as text, for pasting into a message"); } else snack("Copying is blocked here"); } }, icon("copy"), "Copy as text") : null,
-      it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; render(); if (await saveFile("message.txt.age", it.bytes)) { it.saved = true; snack("Saved message.txt.age"); } } }, icon("save"), "Save as .age file") : null)];
+      !it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; if (await copyText(it.armored)) { it.copied = true; it.err = ""; } else it.err = "Copying is blocked here."; render(); } }, icon("copy"), "Copy as text") : null,
+      it.isText ? h("button", { type: "button", onclick: async () => { S.sheet = null; if (await saveFile("message.txt.age", it.bytes)) it.saved = true; render(); } }, icon("save"), "Save as .age file") : null)];
   }
   return h("div", { class: "scrim", onclick: e => { if (e.target === e.currentTarget) close(); } },
     h("section", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": ({ newkey: "Make a key", addkey: "Add a key you have", removekey: "Remove key", incoming: s.title })[s.kind] || "Options" }, h("div", { class: "grab", "aria-hidden": "true" }), content));
@@ -891,6 +912,7 @@ function render(opts = {}) {
     const sh = sheet(); if (sh) app.append(sh);
     lastSheet = S.sheet;
   }
+  if (!lastView || v.key !== lastView.key) hideSnack();   // a message belongs to the screen it was about
   lastView = v; placeSnack(); syncBack();
 }
 function syncBack() { try { N && N.setCanGoBack && N.setCanGoBack(canGoBack()); } catch {} }
@@ -916,7 +938,7 @@ window.tystBack = () => {
 const ask = (title, lead, yes, no, apply, discard) => { S.sheet = { kind: "incoming", title, lead, yes, no, apply, discard }; };
 let receiving = null;   // the AbortController of a share being received, so a wipe can stop it
 window.tystIncoming = list => {
-  if (S.work) { snack("Finish or cancel first, then share again"); return; }
+  if (S.work) { snack("Finish what you're doing, then share again"); return; }
   if (receiving) { snack("Still receiving the last share. Try again in a moment."); return; }
   const w = wipes, abort = new AbortController();
   receiving = abort;
@@ -945,20 +967,20 @@ window.tystIncoming = list => {
     const discardAll = () => { for (const f of files) f.bytes.fill(0); };
     if (w !== wipes) { discardAll(); return; }
     // Something started while the file was arriving: don't drop it into the middle of that.
-    if (S.work) { discardAll(); snack("Finish or cancel first, then share again"); return; }
+    if (S.work) { discardAll(); snack("Finish what you're doing, then share again"); return; }
     const checked = await Promise.all(files.map(async f => { const b = await f.read(); try { c.detectLock(b); return true; } catch { return false; } }));
     const discard = discardAll;
     if (files.length && checked.every(Boolean)) {
       S.tab = "dec"; S.dec.screen = "home"; S.dec.src = "file";
       const open = async () => {
         await chooseDecFile(files[0]);
-        if (files.length > 1) snack("Opened the first of " + files.length + " files. Decrypt the others one at a time.");
+        if (files.length > 1) { S.notice = "Opened the first of " + files.length + " files. Share the others one at a time."; render(); }
       };
       if (S.dec.file) { ask("Replace the file you're decrypting?", `${files[0].name} was opened in Tyst, but ${S.dec.file.name || "another file"} is already waiting to be decrypted.`, "Replace it", "Keep mine", open, discard); render(); }
       else await open();
     } else if (files.length) {
       S.tab = "enc"; S.enc.screen = "home"; S.enc.src = "file";
-      const add = () => { S.enc.files.push(...files); snack(`Added ${plural(files.length, "file", "files")} to encrypt`); };
+      const add = () => { S.enc.files.push(...files); };
       if (S.enc.files.length) ask(`Add ${plural(files.length, "file", "files")}?`, `${plural(S.enc.files.length, "file is", "files are")} already waiting to be encrypted. Add ${files.length === 1 ? files[0].name : "these"} to them?`, "Add", "Don't add", add, discard);
       else add();
       render();
@@ -976,9 +998,10 @@ window.tystIncoming = list => {
       }
       render();
     }
-    if (noSize.length) snack(`${noSize.length === 1 ? noSize[0] : plural(noSize.length, "file", "files")}: the app that shared it didn't say how big it is, so Tyst can't check it arrives complete. Save it first, then open it from Files.`);
-    else if (textTooBig) snack("The shared text is too long (over 1 MB). Save it as a file and share that instead.");
-    else if (failed.length) snack(`Couldn't open ${plural(failed.length, "file", "files")}: too large (over 100 MB) or unreadable`);
+    const problem = noSize.length ? `Tyst couldn't check ${noSize.length === 1 ? noSize[0] : plural(noSize.length, "file", "files")} arrived complete. Save it first, then open it from Files.`
+      : textTooBig ? "The shared text is over 1 MB. Share it as a file instead."
+      : failed.length ? `Couldn't open ${plural(failed.length, "file", "files")}: too large (over 100 MB) or unreadable.` : null;
+    if (problem) { S.notice = problem; render(); }
   })();
 };
 
