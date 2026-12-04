@@ -164,13 +164,17 @@ function snack(msg) {
   // Long enough to read: about 70 ms a character, between 3 and 6 seconds.
   clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove("show"), Math.min(6000, Math.max(3000, msg.length * 70)));
 }
-// A button says what happened for a moment ("Copied", "Couldn't copy"), instead of a message elsewhere.
-function flash(btn, ok, done = "Copied", failed = "Couldn't copy") {
-  if (!btn) return;
-  const was = [...btn.childNodes];
-  btn.replaceChildren(icon(ok ? "check" : "close", true), ok ? done : failed);
-  btn.classList.toggle("bad", !ok);
-  setTimeout(() => { if (btn.isConnected) { btn.replaceChildren(...was); btn.classList.remove("bad"); } }, 2000);
+// A Copy button says what happened ("Copied", "Couldn't copy") for two seconds, instead of a message
+// elsewhere. Kept in the app's state, so a redraw (Android's own clipboard pop-up can cause one) keeps it.
+const flashes = new Map();
+function copyBtn(id, action, cls = "btn") {
+  const f = flashes.get(id);
+  return h("button", { class: cls + (f && !f.ok ? " bad" : ""), type: "button", onclick: async () => {
+    const ok = !!(await action());
+    const was = flashes.get(id); if (was) clearTimeout(was.timer);
+    flashes.set(id, { ok, timer: setTimeout(() => { flashes.delete(id); render(); }, 2000) });
+    render();
+  } }, icon(f ? (f.ok ? "check" : "close") : "copy", true), f ? (f.ok ? "Copied" : "Couldn't copy") : "Copy");
 }
 
 /* ---------- animations ---------- */
@@ -378,13 +382,13 @@ function encLock() {
   let body;
   if (E.method === "pass") {
     hint = h("div", { class: "support" });
-    const copyBtn = h("button", { class: "btn", type: "button", disabled: !E.pass || null, onclick: async e => flash(e.currentTarget, await copyText(E.pass, true)) }, icon("copy", true), "Copy");
-    const field = passField("pass", E.pass, E.show, v => { E.pass = v; E.generated = false; copyBtn.disabled = !v; updateHint(); }, () => { E.show = !E.show; render(); $("#pass").focus(); });
+    const copyPass = copyBtn("pass", () => copyText(E.pass, true)); copyPass.disabled = !E.pass;
+    const field = passField("pass", E.pass, E.show, v => { E.pass = v; E.generated = false; copyPass.disabled = !v; updateHint(); }, () => { E.show = !E.show; render(); $("#pass").focus(); });
     body = [field, hint,
       h("div", { class: "btns" },
         h("button", { class: "btn tonal", type: "button", onclick: () => {
           E.pass = c.suggestPassphrase(); E.generated = true; E.show = true; render(); scramble($("#pass"), E.pass);
-        } }, icon("dice", true), "Generate"), copyBtn),
+        } }, icon("dice", true), "Generate"), copyPass),
       h("p", { class: "support warn" }, "Save it in your password manager. A forgotten passphrase can't be recovered.")];
     updateHint();
   } else {
@@ -657,7 +661,7 @@ function decDone() {
           if (await saveFile(it.name, it.bytes)) { it.saved = true; it.err = ""; render(); }
         } }, icon(it.saved ? "check" : "save", true), it.saved ? "Saved" : "Save"),
         canShare ? h("button", { class: "btn", type: "button", onclick: () => { if (shareFile(it.name, it.bytes) === "big") { it.err = TOO_BIG_TO_SHARE; render(); } } }, icon("share", true), "Share") : null,
-        it.text != null ? h("button", { class: "btn", type: "button", onclick: async e => flash(e.currentTarget, await copyText(it.text, true)) }, icon("copy", true), "Copy") : null,
+        it.text != null ? copyBtn("decrypted", () => copyText(it.text, true)) : null,
         viewable && !hidden ? h("button", { class: "btn", type: "button", onclick: () => { S.dec.reveal = false; render(); } }, icon("eyeOff", true), "Hide") : null),
       it.err ? h("p", { class: "err", role: "alert", style: "margin:0" }, it.err) : null,
       h("p", { class: "muted", style: "margin:0" }, "Wiped when the phone locks or you leave Tyst.")),
@@ -705,7 +709,7 @@ function keyCard(k) {
       pubEl,
       h("div", { class: "btns" },
         canShare ? h("button", { class: "btn fill", type: "button", onclick: () => shareText(k.pub) }, icon("share", true), "Share") : null,
-        h("button", { class: "btn" + (canShare ? "" : " fill"), type: "button", onclick: async e => flash(e.currentTarget, await copyText(k.pub)) }, icon("copy", true), "Copy"))),
+        copyBtn("pub:" + k.pub, () => copyText(k.pub), "btn" + (canShare ? "" : " fill")))),
     h("div", { class: "div" }),
     h("div", { class: "pad" },
       h("div", { class: "btns" }, icon("key"), h("b", { style: "color:var(--red)" }, "Secret key"), h("span", { style: "color:var(--red)" }, "· never share")),
