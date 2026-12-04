@@ -48,7 +48,8 @@ test("helpful errors", async () => {
   await assert.rejects(c.decryptAny(pw, { passphrase: "wrong" }), /Wrong passphrase/);
   await assert.rejects(c.decryptAny(pw, { identities: [k.id] }), /locked with a passphrase/);
   await assert.rejects(c.decryptAny(keyed, { passphrase: "x" }), /locked to a key/);
-  await assert.rejects(c.decryptAny(keyed, { identities: [other.id] }), /None of the secret keys/);
+  await assert.rejects(c.decryptAny(keyed, { identities: [other.id] }), /That secret key doesn't open this file/);
+  await assert.rejects(c.decryptAny(keyed, { identities: [other.id, pq.id] }), /None of these secret keys open this file/);
   await assert.rejects(c.decryptAny(pqFile, { identities: [k.id] }), /post-quantum key/);
   await assert.rejects(c.decryptAny(enc("hello"), { passphrase: "x" }), /isn't an age encrypted file/);
   await assert.rejects(c.decryptAny(enc("-----BEGIN AGE ENCRYPTED FILE-----\nzz\n-----END AGE ENCRYPTED FILE-----"), { passphrase: "x" }), /incomplete or damaged/);

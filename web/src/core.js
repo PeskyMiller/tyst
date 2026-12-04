@@ -163,7 +163,7 @@ export async function decryptAny(input, opts, onProgress) {
       if (types.includes("scrypt")) throw noMatch("Wrong passphrase.");
       const pqOnly = types.some(isPQStanza) && !types.some(t => CLASSIC_STANZAS.includes(t));
       if (pqOnly && !ids.some(i => i.startsWith("AGE-SECRET-KEY-PQ-"))) throw noMatch("This file is locked to a post-quantum key (AGE-SECRET-KEY-PQ-…). The key you entered doesn't match.");
-      throw noMatch("None of the secret keys you entered match this file.");
+      throw noMatch(ids.length > 1 ? "None of these secret keys open this file." : "That secret key doesn't open this file.");
     }
     throw new Error("Couldn't decrypt: the file looks damaged or incomplete. (" + m + ")");
   }
