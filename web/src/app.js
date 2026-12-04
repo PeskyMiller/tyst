@@ -908,7 +908,7 @@ function render(opts = {}) {
     const sh = sheet(); if (sh) app.append(sh);
     lastSheet = S.sheet;
   }
-  if (v !== lastView) hideSnack();   // a message belongs to the screen it was about
+  if (!lastView || v.key !== lastView.key) hideSnack();   // a message belongs to the screen it was about
   lastView = v; placeSnack(); syncBack();
 }
 function syncBack() { try { N && N.setCanGoBack && N.setCanGoBack(canGoBack()); } catch {} }

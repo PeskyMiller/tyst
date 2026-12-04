@@ -291,7 +291,8 @@ await run("T1", [], "Messages: Copy says Copied on the button; the status line g
   await click(L + ".card .kh");
   const copy = pg().locator(L + ".card.open .btn:has-text('Copy'):not(:has-text('password'))").first();
   await copy.click(); await sleep(300);
-  const label = (await copy.innerText()).trim();
+  // Read the button right away: "Copied" no longer matches the Copy locator, which would wait for it to come back.
+  const label = await text(L + ".card.open .btn:has-text('Copied')");
   await click(L + ".card.open .ib[aria-label^='More options']");
   await click(".sheet .menu button:has-text('Remove key')");
   await click(".sheet .btn.fill.danger"); await sleep(600);
