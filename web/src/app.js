@@ -325,6 +325,9 @@ function busyStart(btn, plain, status, onCancel, now) {
       Busy.raf = requestAnimationFrame(tick);
     }
   }
+  // Work that can't be cancelled (making or adding a key, under a second) gets no status line: even
+  // empty, it would add a gap and make a sheet jump.
+  if (!onCancel) return;
   const say = h("span", {}, status);
   const line = h("div", { class: "busyline", role: "status" }, say, h("button", { class: "btn", type: "button", onclick: onCancel }, "Cancel"));
   if (btn) btn.after(line);
@@ -743,7 +746,7 @@ function placeKey(k, name, extra) {
 // The button decodes while the work runs, as Encrypt and Decrypt do, for at least MIN_WORK.
 async function whileWorking(btn, plain, work) {
   const label = btn.textContent;
-  busyStart(btn, plain, plain, () => {});
+  busyStart(btn, plain, plain, null);
   const t0 = performance.now();
   try { return await work(); }
   finally {

@@ -284,6 +284,21 @@ await run("K1", [18], "Removing a key clears its public key from the clipboard",
   return msg;
 });
 
+await run("K12", [], "Make a key: the sheet keeps its height while the key is made", async () => {
+  await start(); await tab("Keys");
+  await click(L + ".bottom .btn.fill"); await sleep(600);
+  const heights = await pg().evaluate(async () => {
+    const s = () => document.querySelector(".sheet"), seen = new Set([Math.round(s().getBoundingClientRect().height)]);
+    let on = true; const t = () => { if (on && s()) { seen.add(Math.round(s().getBoundingClientRect().height)); requestAnimationFrame(t); } };
+    requestAnimationFrame(t);
+    s().querySelector(".btn.fill").click();
+    await new Promise(r => setTimeout(r, 500)); on = false;
+    return [...seen];
+  });
+  expect(heights.length === 1, `sheet heights while making the key: ${heights.join(", ")} px`);
+  return heights.join(", ") + " px";
+});
+
 await run("T1", [], "Messages: Copy says Copied on the button; the status line goes when you change screens", async () => {
   await start(); await tab("Keys");
   await click(L + ".bottom .btn.fill"); await click(".sheet .btn.fill");
