@@ -4,5 +4,5 @@
   "description": "Runs Tyst on an Android emulator and checks what it does. Used by .github/workflows/device-tests.yml only; nothing here goes into the app.",
   "type": "module",
   "scripts": { "test": "node run.mjs" },
-  "devDependencies": { "playwright-core": "1.65.1" }
+  "devDependencies": { "playwright-core": "1.65.2" }
 }
