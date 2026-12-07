@@ -702,6 +702,32 @@ await run("C5", [], "A post-quantum key made by age can be added to Tyst and ope
   if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
   expect((await text(L + "main")).includes("made with an age key"), "Tyst didn't open it");
 });
+await run("D6", [], "Wrong secret key: a one-key message, the key stays, × clears it; the right key then opens the file", async () => {
+  const [id, rcpt] = agego("keygen-pq").trim().split("\n");
+  const [wrong] = agego("keygen-pq").trim().split("\n");
+  fs.writeFileSync("/tmp/d6.txt", "opened after a wrong key\n");
+  agego("enc-key", rcpt, "/tmp/d6.txt", "/tmp/d6.txt.age");
+  await device.push(fs.readFileSync("/tmp/d6.txt.age"), "/data/local/tmp/d6.txt.age.src");
+  const uri = await mediaFile("d6.txt.age", "cat /data/local/tmp/d6.txt.age.src");
+  await start(); await setClip(wrong);
+  await openWith(uri, "application/octet-stream"); await sleep(1500);
+  if (await pg().locator(L + ".bottom .btn.fill:has-text('Continue')").count()) await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector("#ids", { timeout: 30_000 });
+  const noX = await pg().locator(L + ".clearable .clr").isHidden();
+  await click(L + ".chips .chip:has-text('Paste')");
+  await click(L + ".bottom .btn.fill:has-text('Decrypt')");
+  await pg().waitForFunction(() => /That secret key doesn't open this file\./.test(document.body.innerText), null, { timeout: 60_000 });
+  const kept = (await pg().locator("#ids").inputValue()) === wrong;
+  await click(L + ".clearable .clr");
+  const v = await pg().locator("#ids").inputValue(), errAfter = (await text(L + "main .err")) || "";
+  expect(noX && kept && v === "" && errAfter === "", `× hidden when empty: ${noX}; wrong key kept: ${kept}; after ×: '${v.slice(0, 16)}' err '${errAfter}'`);
+  await setClip(id);
+  await click(L + ".chips .chip:has-text('Paste')");
+  await click(L + ".bottom .btn.fill:has-text('Decrypt')");
+  await pg().waitForSelector(L + ".preview", { timeout: 60_000 }); await sleep(800);
+  if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
+  expect((await text(L + "main")).includes("opened after a wrong key"), "the right key didn't open it");
+});
 await run("C6", [], "Hardware key: Tyst locks to a test hardware key and Go age 1.4 opens it; Decrypt says Tyst can't open such a file", async () => {
   const seed = "tyst e2e pq", rcpt = agego("keygen-tag", "pq", seed).trim();
   await start(); await toLockStep();

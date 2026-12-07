@@ -593,7 +593,8 @@ function decUnlock() {
       h("p", { class: "lead" }, D.info === "pq" ? "This file is locked to a post-quantum key. Its secret key starts with AGE-SECRET-KEY-PQ-1."
         : D.info === "mixed" ? "This file is locked to several keys, at least one of them classic, so it's only as strong as a classic key. Your secret key starts with AGE-SECRET-KEY-."
         : "This file is locked to a key. Its secret key starts with AGE-SECRET-KEY-1."),
-      h("textarea", { id: "ids", "aria-label": "Secret key", placeholder: D.info === "pq" ? "AGE-SECRET-KEY-PQ-1…" : "AGE-SECRET-KEY-1…", value: D.ids, spellcheck: "false", autocapitalize: "off", autocorrect: "off", oninput: e => { D.ids = e.target.value; } }),
+      clearable(h("textarea", { id: "ids", "aria-label": "Secret key", placeholder: D.info === "pq" ? "AGE-SECRET-KEY-PQ-1…" : "AGE-SECRET-KEY-1…", value: D.ids, spellcheck: "false", autocapitalize: "off", autocorrect: "off", oninput: e => { D.ids = e.target.value; } }),
+        () => { D.ids = ""; D.err = ""; render(); }),
       h("div", { class: "chips" },
         h("button", { class: "chip", type: "button", onclick: async () => { const t = await pasteText(); if (t) { D.ids = t; D.err = ""; } else D.err = EMPTY_CLIP; render(); } }, icon("paste", true), "Paste"),
         kind.map(k => h("button", { class: "chip", type: "button", onclick: () => { D.ids = k.id; render(); } }, icon("key", true), k.name))),
