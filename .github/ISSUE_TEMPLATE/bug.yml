@@ -1,0 +1,48 @@
+name: Something isn't working
+description: Report a bug in Tyst.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Never paste a secret key (`AGE-SECRET-KEY-…`), a passphrase, or a file
+        you want to keep private. A public key (`age1…`) is fine.
+
+        Found a security problem? Don't post it here. [Report it privately](https://github.com/PeskyMiller/tyst/security/advisories/new) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Tyst version
+      description: In the app, tap the i (About) button at the top.
+      placeholder: "1.2.0"
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version and phone
+      placeholder: "Android 16, Pixel 9 Pro"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      placeholder: |
+        1. Open a file locked with a passphrase
+        2. Lock the phone
+        3. …
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send
+      options:
+        - label: This report has no secret keys, passphrases or private files in it.
+          required: true
