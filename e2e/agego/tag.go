@@ -15,8 +15,8 @@ import (
 // A stand-in for a hardware key (a YubiKey, a computer's security chip): an age1tag1… or age1tagpq1…
 // identity derived from a seed, built on Go's HPKE and age 1.4's own tag code. It's what age's tests use
 // (filippo.io/age/tag/internal/tagtest, which can't be imported from here), and like hardware-key plugins
-// it opens both the stanzas age 1.3 introduced (p256tag, mlkem768p256tag), which the library Tyst uses
-// writes, and the ones age 1.4 writes (p256tagv2, mlkem768p256tagv2).
+// it opens both the stanzas age 1.3 introduced (p256tag, mlkem768p256tag) and the ones age 1.4 writes
+// (p256tagv2, mlkem768p256tagv2). Tyst writes the v2 ones since age-encryption 0.4.0.
 type tagIdentity struct {
 	k      hpke.PrivateKey
 	r      *tag.Recipient

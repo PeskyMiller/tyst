@@ -137,6 +137,12 @@ locked to them should be re-encrypted to post-quantum keys. Tyst follows it:
   meant encryption code of Tyst's own; a prototype did, and was dropped: every byte of encryption in Tyst
   comes from a library. Hardware-key plugins open both ways (age-plugin-yubikey and age-plugin-se, as of
   December 2026). Known limit: the linking above. It goes away when the library writes the new way.
+- Update, December 2026: age-encryption 0.4.0 writes the new way (p256tagv2, mlkem768p256tagv2), and Tyst
+  moved to it, so the known limit is gone for new files. Files from Tyst 1.1.0 to 1.2.0 keep the old
+  stanzas. Opening new files needs age-plugin-yubikey 0.6.0 or later, or age-plugin-se 0.3.0 or later.
+  The unit tests check the stanzas are the new ones, and a stand-in hardware key built from Go age
+  v1.4.0's tag code opens them; CI also requires the new stanzas when Go age opens Tyst's files.
+  The same update moved ML-KEM to @noble/post-quantum 0.8.0.
 - Tyst checks a hardware key is well formed and on the curve when it's pasted (core.js, no encryption),
   and never opens these files: their secret key stays in the hardware. CI checks the library's files
   open with the official Go age library (web/test/interop.mjs, device test C6).
