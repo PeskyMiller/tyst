@@ -26,3 +26,6 @@ keystore.properties
 
 # macOS
 .DS_Store
+
+# The device tests' test receiver app (built in CI)
+e2e/receiver/build/

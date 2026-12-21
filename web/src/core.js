@@ -23,11 +23,9 @@ export function checkRecipient(input) {
   if (/^AGE-SECRET-KEY-/i.test(r)) return { secret: true, error: "That's a secret key. Never share it: anyone who has it can open your files. To use it yourself, go to Keys › I already have a key." };
   if (/^AGE-PLUGIN-/i.test(r)) return { error: "That's a plugin key, not a public key. Use the age1… public key." };
   if (r.startsWith("ssh-")) return { error: "SSH keys aren't supported here. Use an age1… public key." };
-  // Hardware keys. The library writes files for them in the format age 1.3 introduced (p256tag,
-  // mlkem768p256tag). age 1.4 writes a newer one (…v2), because with the older one someone with a lot of
-  // computing power could tell which files were sent to the same person (not what's in them). Tyst
-  // uses the library as it is, rather than its own encryption code, and gets the newer format when
-  // the library does. Hardware-key plugins open both.
+  // Hardware keys. Since age-encryption 0.4.0 the library writes files for them in age 1.4's format
+  // (p256tagv2, mlkem768p256tagv2); Tyst 1.1.0 to 1.2.0 wrote the older, linkable p256tag and
+  // mlkem768p256tag. Opening the new ones needs age-plugin-yubikey 0.6.0+ or age-plugin-se 0.3.0+.
   if (/^age1tag/i.test(r)) {
     const t = parseTagRecipient(r), key = r.toLowerCase();   // the library wants lower case
     if (!t) return { error: "That public key isn't valid. Check that you copied all of it." };

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A stand-in for "another app" in Tyst's device tests: it receives a shared file, keeps it open
+     without reading it, and reads it later when the test asks. Built and used only in CI; never shipped. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.peskymiller.tyst.testreceiver">
+    <application android:label="Tyst test receiver">
+        <activity android:name=".Receive" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <receiver android:name=".ReadNow" android:exported="true" />
+    </application>
+</manifest>

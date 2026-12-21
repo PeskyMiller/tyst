@@ -576,6 +576,31 @@ await run("W10", [], "Locking while Tyst is frozen in the background still wipes
   expect(n && /phone locked/.test(n), `note: ${n}`);
   return n;
 });
+await run("W11", [], "A decrypted file shared to another app, still held open there, reads as zeros after Tyst wipes", async () => {
+  const RX = "io.github.peskymiller.tyst.testreceiver";
+  const readNow = async () => {
+    await sh("logcat -c"); await sh(`am broadcast -n ${RX}/.ReadNow`); await sleep(1500);
+    return sh("logcat -d -s TystTestReceiver:I");
+  };
+  await sh(`am force-stop ${RX}`); await sh("logcat -c");
+  await start();
+  await openWith(U["note.txt.age"], "application/octet-stream"); await attach(); await sleep(1000);
+  if (await pg().locator(L + ".bottom .btn.fill:has-text('Continue')").count()) await click(L + ".bottom .btn.fill");
+  await pg().locator("#dpass").fill(PASS);
+  await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector(L + ".preview", { timeout: 30_000 }); await sleep(800);
+  await click(L + ".btns .btn:has-text('Share')"); await sleep(2500);
+  await tapUi(/Tyst test receiver/); await sleep(2000);
+  const opened = await sh("logcat -d -s TystTestReceiver:I");
+  const before = await readNow();   // the other app can read it while Tyst hasn't wiped
+  await lock(); await sleep(3000); await unlock();
+  const after = await readNow();
+  const okBefore = /READ \d+ bytes, [1-9]\d* not zero, starts \[hello from an age file/.test(before);
+  const okAfter = /READ (\d+) bytes, 0 not zero/.test(after) && !/hello/.test(after);
+  expect(/OPENED [1-9]/.test(opened) && okBefore && okAfter,
+    `opened: ${opened.split("\n").pop()} | before wipe: ${before.split("\n").pop()} | after wipe: ${after.split("\n").pop()}`);
+  await sh(`am force-stop ${RX}`);
+});
 await run("W9", [11], "Home and back through Recents keeps the result", async () => {
   await start(); await textResult();
   await home(); await sleep(3000);
@@ -727,6 +752,26 @@ await run("D6", [], "Wrong secret key: a one-key message, the key stays, × clea
   await pg().waitForSelector(L + ".preview", { timeout: 60_000 }); await sleep(800);
   if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
   expect((await text(L + "main")).includes("opened after a wrong key"), "the right key didn't open it");
+});
+await run("D7", [], "A secret key pasted with Android's own Paste (not Tyst's button) is taken off the clipboard once the file opens", async () => {
+  const [id, rcpt] = agego("keygen-pq").trim().split("\n");
+  fs.writeFileSync("/tmp/d7.txt", "opened with a key from Android's Paste\n");
+  agego("enc-key", rcpt, "/tmp/d7.txt", "/tmp/d7.txt.age");
+  await device.push(fs.readFileSync("/tmp/d7.txt.age"), "/data/local/tmp/d7.txt.age.src");
+  const uri = await mediaFile("d7.txt.age", "cat /data/local/tmp/d7.txt.age.src");
+  await start(); await setClip(id);
+  await openWith(uri, "application/octet-stream"); await sleep(1500);
+  if (await pg().locator(L + ".bottom .btn.fill:has-text('Continue')").count()) await click(L + ".bottom .btn.fill");
+  await pg().waitForSelector("#ids", { timeout: 30_000 });
+  await pg().locator("#ids").focus(); await sleep(500);
+  await sh("input keycombination KEYCODE_CTRL_LEFT KEYCODE_V"); await sleep(1500);   // Android's paste, not Tyst's button
+  const pasted = (await pg().locator("#ids").inputValue()).trim() === id;
+  await click(L + ".bottom .btn.fill:has-text('Decrypt')");
+  await pg().waitForSelector(L + ".preview", { timeout: 60_000 }); await sleep(800);
+  if (await pg().locator(L + ".preview.veil").count()) await click(L + ".preview.veil");
+  const opened = (await text(L + "main")).includes("opened with a key from Android's Paste");
+  const after = await clip();
+  expect(pasted && opened && after === "", `pasted by Android: ${pasted}; opened: ${opened}; clipboard after: ${after ? after.slice(0, 16) + "…" : "empty"}`);
 });
 await run("C6", [], "Hardware key: Tyst locks to a test hardware key and Go age 1.4 opens it; Decrypt says Tyst can't open such a file", async () => {
   const seed = "tyst e2e pq", rcpt = agego("keygen-tag", "pq", seed).trim();
