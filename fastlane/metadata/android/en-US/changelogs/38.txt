@@ -1,0 +1,1 @@
+Hardware-key files are now written in age 1.4's more private format; opening them needs age-plugin-yubikey 0.6.0+ or age-plugin-se 0.3.0+. The Unlock screen's secret-key field gets an × to clear it, and a clearer message for a wrong key. Updated encryption library (age-encryption 0.4.0).
