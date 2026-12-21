@@ -116,6 +116,16 @@ async function copyText(text, sensitive = false) {
 function forgetCopied(...texts) { try { if (N && N.forgetCopied) for (const t of texts) N.forgetCopied(t); } catch {} }
 // A secret key pasted from another app has been used: the app takes it off the clipboard right away.
 function forgetPastedSecret() { try { if (N && N.forgetPastedSecret) N.forgetPastedSecret(); } catch {} }
+// A secret key can also arrive by Android's own Paste or the keyboard's clipboard suggestions, not only
+// Tyst's Paste button. The app then checks the clipboard holds that key, and clears it like one pasted
+// with the button. Typing a character doesn't count; only a paste, or a long insert from the keyboard.
+const SECRET_FIELDS = new Set(["ids", "addsecret"]);
+document.addEventListener("input", e => {
+  const t = e.target;
+  if (!t || !SECRET_FIELDS.has(t.id) || !/AGE-SECRET-KEY-/i.test(t.value)) return;
+  if (!/^insertFromPaste/.test(e.inputType || "") && (e.data || "").length < 20) return;
+  try { if (N && N.notePastedSecret) N.notePastedSecret(t.value); } catch {}
+});
 async function pasteText() {
   if (N && N.paste) { try { return N.paste() || ""; } catch { return ""; } }
   try { return await navigator.clipboard.readText(); } catch { return ""; }
@@ -125,11 +135,13 @@ async function pasteText() {
 // If the worker can't start at all, the same functions run on the main thread instead. If it
 // crashes (usually out of memory), the work fails with a message rather than being retried here.
 const Crypto = (() => {
-  let w = null, seq = 0; const waiting = new Map();
+  let w = null, url = null, seq = 0; const waiting = new Map();
   const failAll = msg => { for (const [id, p] of waiting) { waiting.delete(id); p.rej(new Error(msg)); } };
   const start = () => {
     try {
-      w = new Worker(URL.createObjectURL(new Blob([window.TYST_WORKER || ""], { type: "text/javascript" })));
+      if (url) URL.revokeObjectURL(url);   // the previous worker's; only its code, never data
+      url = URL.createObjectURL(new Blob([window.TYST_WORKER || ""], { type: "text/javascript" }));
+      w = new Worker(url);
       w.onmessage = ({ data }) => {
         const p = waiting.get(data.id); if (!p) return;
         if (data.progress) { if (p.onProgress) p.onProgress(...data.progress); return; }

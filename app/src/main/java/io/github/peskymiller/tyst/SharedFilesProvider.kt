@@ -11,6 +11,7 @@ import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.SecureRandom
@@ -23,16 +24,29 @@ import java.util.concurrent.atomic.AtomicInteger
  * The file never touches storage: it's kept in memory under a random id, and the receiving app
  * gets temporary read-only access to that one entry. Everything is forgotten when Tyst wipes: new
  * reads fail at once, and the bytes are overwritten as soon as any read still in progress is done.
+ * On Android 11+, the copy handed to the receiving app is overwritten with zeros too, even if that app
+ * still holds it open. What the receiving app already read, it keeps: nothing can take that back.
  */
 class SharedFilesProvider : ContentProvider() {
 
     private class Shared(val name: String, val bytes: ByteArray) {
         private val readers = AtomicInteger(0)
         @Volatile private var forgotten = false
+        // The in-memory files handed out (Android 11+), kept so a wipe can overwrite them.
+        private val handedOut = mutableListOf<FileDescriptor>()
 
         fun startReading(): Boolean { readers.incrementAndGet(); if (forgotten) { doneReading(); return false }; return true }
         fun doneReading() { if (readers.decrementAndGet() == 0 && forgotten) bytes.fill(0) }
-        fun forget() { forgotten = true; if (readers.get() == 0) bytes.fill(0) }
+        fun forget() {
+            forgotten = true
+            if (readers.get() == 0) bytes.fill(0)
+            synchronized(handedOut) { handedOut.forEach { zeroAndClose(it, bytes.size.toLong()) }; handedOut.clear() }
+        }
+
+        /** Keeps [fd] to overwrite on a wipe. Returns false (and overwrites it now) if the wipe already happened. */
+        fun keep(fd: FileDescriptor): Boolean = synchronized(handedOut) {
+            if (forgotten) { zeroAndClose(fd, bytes.size.toLong()); false } else { handedOut += fd; true }
+        }
     }
 
     override fun onCreate(): Boolean = true
@@ -60,17 +74,24 @@ class SharedFilesProvider : ContentProvider() {
     }
 
     // Android 11+: an anonymous file that lives only in memory, so receiving apps can seek in it.
+    // The receiving app gets its own handle to it; Tyst keeps one too, to overwrite it with zeros on a
+    // wipe (not shrink it: an app reading it through a memory mapping would crash).
     private fun memoryFile(entry: Shared): ParcelFileDescriptor {
         val fd = Os.memfd_create("tyst-share", MFD_CLOEXEC)
-        try {
+        val handed = try {
             var off = 0
             while (off < entry.bytes.size) off += Os.write(fd, entry.bytes, off, entry.bytes.size - off)
             Os.lseek(fd, 0L, OsConstants.SEEK_SET)
-            return ParcelFileDescriptor.dup(fd)
-        } finally {
-            Os.close(fd)
-            entry.doneReading()
+            ParcelFileDescriptor.dup(fd)
+        } catch (e: Exception) {
+            zeroAndClose(fd, entry.bytes.size.toLong())
+            throw e   // openFile counts the read as done
         }
+        // From here Tyst's handle belongs to the entry: a wipe overwrites and closes it. If the wipe
+        // already happened, keep() does that now and the receiving app gets nothing.
+        if (!entry.keep(fd)) { handed.close(); throw FileNotFoundException("Tyst wiped") }
+        entry.doneReading()   // the bytes are copied; Tyst's own array can be overwritten on a wipe
+        return handed
     }
 
     // Older Android: stream the bytes through a pipe.
@@ -126,6 +147,19 @@ class SharedFilesProvider : ContentProvider() {
         }
 
         private const val MFD_CLOEXEC = 1   // linux/memfd.h; not in OsConstants
+
+        /** Overwrites the first [size] bytes of [fd] with zeros, then closes Tyst's handle to it. */
+        private fun zeroAndClose(fd: FileDescriptor, size: Long) {
+            try {
+                val zeros = ByteArray(64 * 1024)
+                var off = 0L
+                while (off < size) off += Os.pwrite(fd, zeros, 0, minOf(zeros.size.toLong(), size - off).toInt(), off)
+            } catch (e: ErrnoException) {
+                // nothing more Tyst can do; the handle is closed below either way
+            } finally {
+                try { Os.close(fd) } catch (e: ErrnoException) { }
+            }
+        }
 
         /** Forgets every shared file: it can't be opened any more, and its bytes are overwritten. */
         fun clear() {

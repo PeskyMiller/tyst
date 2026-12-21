@@ -134,6 +134,17 @@ class MainActivity : Activity() {
     private var ownSecretLeft = false
     private val clearClipLater = Runnable { clearSecretClip(onlyIfExpired = false) }
 
+    /** Remembers a pasted secret key's clipboard entry by its timestamp, to clear it after a minute or on a wipe. */
+    private fun trackPastedSecret(stamp: Long) {
+        if (stamp <= 0) return   // Android didn't record one: then there's nothing to match later
+        runOnUiThread {
+            pastedSecretStamp = stamp
+            secretClipAt = SystemClock.elapsedRealtime()
+            handler.removeCallbacks(clearClipLater)
+            handler.postDelayed(clearClipLater, CLEAR_CLIP_AFTER_MS)
+        }
+    }
+
     private class PendingSave(val id: String, val bytes: ByteArray)
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -431,16 +442,25 @@ class MainActivity : Activity() {
             val text = clip.getItemAt(0).coerceToText(this@MainActivity)?.toString() ?: ""
             // A secret key shouldn't sit on the clipboard: clear it like Tyst's own secret copies,
             // after a minute or when Tyst wipes, if that same entry is still there.
-            val stamp = clip.description.timestamp   // 0 if Android didn't record one: then nothing to match
-            if (stamp > 0 && text.contains("AGE-SECRET-KEY-", ignoreCase = true)) {
-                runOnUiThread {
-                    pastedSecretStamp = stamp
-                    secretClipAt = SystemClock.elapsedRealtime()
-                    handler.removeCallbacks(clearClipLater)
-                    handler.postDelayed(clearClipLater, CLEAR_CLIP_AFTER_MS)
-                }
-            }
+            if (text.contains("AGE-SECRET-KEY-", ignoreCase = true)) trackPastedSecret(clip.description.timestamp)
             return text
+        }
+
+        /**
+         * A secret key arrived in a secret-key field some other way than Tyst's Paste button: Android's own
+         * Paste, or the keyboard's clipboard suggestions. If the clipboard holds that same key, it's
+         * tracked and cleared just like a key pasted with the button. Clipboard content that isn't one of
+         * these keys is never cleared. [text] is what's in the field now.
+         */
+        @JavascriptInterface
+        fun notePastedSecret(text: String) {
+            val keys = SECRET_KEY.findAll(text).map { it.value.uppercase() }.toSet()
+            if (keys.isEmpty()) return
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = try { clipboard.primaryClip } catch (e: SecurityException) { null } ?: return
+            if (clip.itemCount == 0) return
+            val onClip = clip.getItemAt(0).coerceToText(this@MainActivity)?.toString()?.uppercase() ?: return
+            if (keys.any { onClip.contains(it) }) trackPastedSecret(clip.description.timestamp)
         }
 
         @JavascriptInterface
@@ -828,6 +848,7 @@ class MainActivity : Activity() {
         private const val SLEPT_MS = 3_000L          // more than this of sleep while away counts as a lock
         private const val SHOW_DELAY_MS = 350L       // time for a held-back screen-off message to arrive
         private const val CLEAR_CLIP_AFTER_MS = 60_000L
+        private val SECRET_KEY = Regex("AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", RegexOption.IGNORE_CASE)
         private const val STATE_REASON = "tyst.restart"
         private const val STATE_SECRET_CLIP = "tyst.secretClip"
         private const val STATE_PASTED_STAMP = "tyst.pastedStamp"

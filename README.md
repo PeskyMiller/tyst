@@ -24,8 +24,9 @@ Post-quantum keys need age 1.3 or newer.
 - **Wiped when you step away:** when the phone locks, after a minute in the background (five minutes
   while Android's Save or Choose files screen is open), and when you close Tyst. A note tells you when
   it happened.
-- **Secrets stay off the clipboard:** secret keys Tyst copies, or that you paste into it, are cleared
-  after a minute, at a wipe, or as soon as they've been used.
+- **Secrets stay off the clipboard:** secret keys Tyst copies, or that you paste into it (with Tyst's
+  Paste button, Android's Paste or the keyboard's clipboard), are cleared after a minute, at a wipe, or
+  as soon as they've been used.
 - **No screenshots, no Recents preview, no backups,** and the keyboard isn't allowed to learn what you
   type.
 - **Post-quantum by default.** New keys are post-quantum, following age 1.4. Classic keys still open
@@ -80,6 +81,8 @@ itself also refuses any update that isn't signed with this key.
   hardware key, though not what's in them or whose key it is. If that matters for a file, encrypt it
   again with a newer Tyst.
 - SSH keys and age plugins aren't supported.
+- When you share a file from Tyst to another app, that app keeps whatever it has already read. Tyst's
+  copy is wiped as usual, and so is the copy handed to the other app, if that app hasn't read it yet.
 
 ## Privacy and security
 

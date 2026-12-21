@@ -148,3 +148,25 @@ locked to them should be re-encrypted to post-quantum keys. Tyst follows it:
   open with the official Go age library (web/test/interop.mjs, device test C6).
 - Passphrase files use scrypt, which age labels post-quantum; they aren't affected.
 - The device tests now check compatibility against age 1.4.0.
+
+## AI reviews of 1.3.0 (December 2026)
+
+Two AI tools reviewed the source of Tyst 1.3.0 (tag v1.3.0) from a written brief: Google's Gemini, given
+the security-relevant files as one line-numbered text file, and OpenAI's ChatGPT, reading the public
+repository. Neither is an independent professional audit: nobody stands behind their findings. Claude,
+which helps write Tyst, checked each finding against the code.
+
+| # | Reported by | Severity given | Finding | Verdict | Fix |
+|---|---|---|---|---|---|
+| A1 | ChatGPT | Medium | A secret key pasted with Android's own Paste, or the keyboard's clipboard suggestions, wasn't tracked, so it stayed on the clipboard; only Tyst's Paste button was. README and PRIVACY promised otherwise. | Real | A secret key pasted any way into a secret-key field is tracked, after checking the clipboard holds that same key, and cleared like one pasted with the button. Device test D7. |
+| A2 | ChatGPT | Medium | On Android 11+, a file shared to another app stayed readable there after Tyst wiped: Tyst closed its own handle to the in-memory copy, so a wipe couldn't reach it. | Real | Tyst keeps its handle and overwrites the copy with zeros on a wipe. What the other app already read, it keeps (now in README and PRIVACY). Device test W11, with a test-only receiving app (e2e/receiver). |
+| A3 | Gemini | Medium | Race between a wipe and a save in progress. | Not real | The save is taken out of `pendingSave` before its write starts, and a wipe only reaches `pendingSave`. |
+| A4 | Gemini | Medium | `paste()` doesn't catch a clipboard error. | Not real | The page's call to it is wrapped in try/catch; the worst case is an empty paste. |
+| A5 | Gemini | Low | `Access-Control-Allow-Origin: *` on shared files handed to the page. | No change | The page is a `file://` page, whose origin is `null`, so naming one origin would break opening shared files; only Tyst's own page can reach these addresses. |
+| A6 | Gemini | Low | The worker's blob URL wasn't revoked when the worker restarts. | Real, no security impact | Revoked (it held only code). |
+| A7 | Gemini | Low | Shared text that only contains an encrypted block lands in Decrypt and fails there. | Convenience, not security | Unchanged for now. |
+| A8 | Gemini | Low | CI runs `go mod tidy` before checking go.sum. | No change | Test-only code, never shipped; CI fails if the checksums change. |
+
+Found while checking: a comment in core.js still described the old hardware-key format (fixed), and a
+failed write while sharing on Android 11+ counted the read as finished twice, which could stop the
+shared file's bytes being overwritten later (fixed with A2).
