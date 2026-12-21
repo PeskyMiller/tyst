@@ -7,7 +7,7 @@ sdk="${ANDROID_HOME:?ANDROID_HOME must point to the Android SDK}"
 bt="$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)"
 jar="$(ls -d "$sdk"/platforms/android-* | sort -V | tail -1)/android.jar"
 rm -rf build && mkdir -p build/classes
-javac -source 11 -target 11 -nowarn -bootclasspath "$jar" -d build/classes $(find src -name '*.java')
+javac -source 8 -target 8 -nowarn -Xlint:-options -bootclasspath "$jar" -d build/classes $(find src -name '*.java')
 "$bt/d8" --min-api 30 --lib "$jar" --output build $(find build/classes -name '*.class')
 "$bt/aapt2" link -o build/unsigned.apk --manifest AndroidManifest.xml -I "$jar" \
   --min-sdk-version 30 --target-sdk-version 35
