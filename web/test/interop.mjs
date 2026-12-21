@@ -24,6 +24,10 @@ try {
       const out = await c.encryptArmored(text, { recipients: [recipient] });
       const inFile = join(dir, `${kind}-${armored}.age`), outFile = join(dir, `${kind}-${armored}.txt`);
       writeFileSync(inFile, armored ? out : c.dearmor(out));
+      // age 1.4's unlinkable stanza, not the old p256tag / mlkem768p256tag.
+      const want = kind === "pq" ? "mlkem768p256tagv2" : "p256tagv2";
+      const header = new TextDecoder("latin1").decode(c.dearmor(out)).split("\n---")[0];
+      if (!header.includes("\n-> " + want + " ")) { failed++; console.log(`FAIL ${kind}: expected a ${want} stanza`); }
       try {
         go("dec-tag-" + kind, "tyst interop " + kind, inFile, outFile);
         const got = readFileSync(outFile, "utf8");
