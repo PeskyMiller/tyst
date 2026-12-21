@@ -1,0 +1,1 @@
+Secret keys pasted with Android's Paste or the keyboard's clipboard are now cleared from the clipboard too, not only those pasted with Tyst's button. A file shared to another app is now overwritten with zeros in that app when Tyst wipes (Android 11+); what the app already read, it keeps.
