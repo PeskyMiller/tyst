@@ -591,14 +591,16 @@ await run("W11", [], "A decrypted file shared to another app, still held open th
   await pg().waitForSelector(L + ".preview", { timeout: 30_000 }); await sleep(800);
   await click(L + ".btns .btn:has-text('Share')"); await sleep(2500);
   // Android's share sheet may show only its first row of apps: expand it if the receiver isn't there.
+  const [w, h] = (/(\d+)x(\d+)/.exec(await sh("wm size")) || [0, 1080, 2400]).slice(1).map(Number);
   let found = false;
-  for (let i = 0; i < 3 && !found; i++) {
-    try { await tapUi(/Tyst test/, { tries: 3 }); found = true; }
-    catch { await sh("input swipe 540 1700 540 500 300"); await sleep(1500); }
+  for (let i = 0; i < 4 && !found; i++) {
+    try { await tapUi(/Tyst test/, { tries: 2 }); found = true; }
+    catch { await sh(`input swipe ${w >> 1} ${Math.round(h * 0.85)} ${w >> 1} ${Math.round(h * 0.2)} 400`); await sleep(1500); }
   }
   if (!found) {
     const seen = [...(await ui()).matchAll(/ (?:text|content-desc)="([^"]+)"/g)].map(m => m[1]);
-    throw new Error("the share sheet shows: " + [...new Set(seen)].slice(0, 40).join(" | "));
+    const installed = await sh(`pm list packages ${RX}`);
+    throw new Error(`receiver installed: ${installed || "no"}; the share sheet shows: ` + [...new Set(seen)].slice(0, 40).join(" | "));
   }
   await sleep(2000);
   const opened = await sh("logcat -d -s TystTestReceiver:I");
