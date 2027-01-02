@@ -377,7 +377,7 @@ await run("K11", [], "Classic keys: only post-quantum keys are made; a classic k
   await setClip(agego("keygen-tag", "classic", "tyst e2e classic").trim());
   await click(L + ".chip:has-text('Paste a key')");
   const rows = (await pg().locator(L + ".list .row").allInnerTexts()).join(" | ");
-  expect(/Classic key: not safe/.test(cardWarn || "") && /Classic keys aren't safe/.test(encWarn || "") && /Hardware key · classic/.test(rows), `card: ${cardWarn}; encrypt: ${encWarn}; rows: ${rows}`);
+  expect(/Classic key: may not keep files safe in the long term/.test(cardWarn || "") && /Classic keys may not keep files safe in the long term/.test(encWarn || "") && /Hardware key · classic/.test(rows), `card: ${cardWarn}; encrypt: ${encWarn}; rows: ${rows}`);
 });
 await run("K3", [5], "Pasting random text as a key shows an error under the chips", async () => {
   await start(); await newKey(); await toLockStep();
